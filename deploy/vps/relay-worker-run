@@ -143,9 +143,10 @@ nnp=$(awk "/^NoNewPrivs/{print \$2}" /proc/self/status); echo "no_new_privileges
 touch /etc/relay-probe 2>/dev/null && echo "rootfs_read_only fail writable" || echo "rootfs_read_only ok"
 touch /work/relay-probe 2>/dev/null && echo "work_read_only fail writable" || echo "work_read_only ok"
 touch /work/out/.relay-probe 2>/dev/null && rm -f /work/out/.relay-probe && echo "out_writable ok" || echo "out_writable fail not writable"
-hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv /root/.ssh /host; do [ -e "$p" ] && hidden="$hidden $p"; done
+hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv/metricer-relay /opt/metricer-relay /root/.ssh /host; do [ -e "$p" ] && hidden="$hidden $p"; done
+[ -z "$(ls -A /srv 2>/dev/null)" ] || hidden="$hidden /srv(not empty)"
 echo "host_paths_absent $( [ -z "$hidden" ] && echo ok || echo fail )${hidden:- none visible}"
-extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/sbin/docker-init$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
+extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/(usr/)?sbin/docker-init$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
 echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:-/work /work/out /codex-home only}"
 grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
 bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done

@@ -148,3 +148,15 @@ def test_worker_images_carry_the_prune_exclusion_label():
     codex_stage = text.split("AS codex", 1)[1].split("FROM ", 1)[0]
     assert 'LABEL metricer-relay.worker-image="1"' in codex_stage
     assert "FROM codex AS fake" in text  # fake inherits the label
+
+
+def test_isolation_probe_targets_real_host_paths_and_docker_init():
+    """Regressions from the first VPS readiness run: Debian's own empty /srv and Docker's
+    --init binary at /usr/sbin/docker-init are not host exposure."""
+    helper = (KIT / "relay-worker-run").read_text()
+    probe = helper.split("PROBE='", 1)[1].split("\n'\n", 1)[0]
+    assert " /srv " not in probe.split("for p in", 1)[1].split(";", 1)[0] + " "
+    for path in ("/srv/metricer-relay", "/opt/metricer-relay", "/etc/metricer-relay", "/var/run/docker.sock"):
+        assert path in probe
+    assert 'ls -A /srv' in probe  # a non-empty /srv still fails
+    assert "^/(usr/)?sbin/docker-init$" in probe
