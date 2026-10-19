@@ -2,7 +2,10 @@
 # Metricer Relay worker images. Build on the VPS (x86_64) from the repo root:
 #   docker build -f deploy/vps/Dockerfile.worker --target codex -t metricer-relay-worker:codex-0.162.0-alpha.17.2 .
 #   docker build -f deploy/vps/Dockerfile.worker --target fake  -t metricer-relay-worker:fake .
-# Everything is pinned: the base image by digest, Codex by version and SHA-256.
+#   docker build -f deploy/vps/Dockerfile.worker --target claude -t metricer-relay-worker:claude-2.1.303 .
+#   docker build -f deploy/vps/Dockerfile.worker --target claude-fake -t metricer-relay-worker:claude-fake .
+# Everything is pinned: the base image by digest, Codex and Claude Code by version and SHA-256.
+# The codex and fake stages are unchanged by the Claude stages (same layers, same image ids).
 # TLS: the image's own ca-certificates bundle is used; nothing from the host is mounted.
 
 ARG BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
@@ -33,4 +36,33 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY src/metricer_relay/workers/fake_codex.py /opt/relay-fake/fake_codex.py
+USER 65534:65534
+
+# --- Claude Code worker (own family: own image, own dedicated login at /claude-home) ---------------
+FROM ${BASE} AS fetch-claude
+ARG CLAUDE_VERSION=2.1.303
+# linux-x64 "checksum" from https://downloads.claude.ai/claude-code-releases/2.1.303/manifest.json
+# (fetched 20 Oct 2026; size 285809912). The same version the Relay adapter was checked against.
+ARG CLAUDE_SHA256=375988f457756524234695cf2d8f64ace99c5f68682e47ea24862a843c191450
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/claude \
+      "https://downloads.claude.ai/claude-code-releases/${CLAUDE_VERSION}/linux-x64/claude" \
+ && echo "${CLAUDE_SHA256}  /tmp/claude" | sha256sum -c - \
+ && install -m 0755 /tmp/claude /usr/local/bin/claude
+
+FROM ${BASE} AS claude
+LABEL metricer-relay.worker-image="1"
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=fetch-claude /usr/local/bin/claude /usr/local/bin/claude
+USER 65534:65534
+
+# Plumbing-test image for the Claude family: the real claude image plus python3 and the stand-in.
+# Never calls a provider for tasks; readiness also uses its python3 for the provider TLS probe.
+FROM claude AS claude-fake
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY src/metricer_relay/workers/fake_claude.py /opt/relay-fake/fake_claude.py
 USER 65534:65534

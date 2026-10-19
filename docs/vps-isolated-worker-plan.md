@@ -1,6 +1,8 @@
 # Metricer Relay on the Hostinger VPS: Linux-isolated worker (PLAN, not deployed)
 
-Prepared 20 Oct 2026. **Nothing below has been run on the VPS.** The only VPS contact so far was a read-only inspection; its results are in section 1. Each step needs Jame's go-ahead. The paid smoke run needs a separate approval.
+Prepared 20 Oct 2026. **Update:** checkpoints 1–3 for Codex have run. The successful real run is the baseline in `docs/baselines/codex-vps-20261019/`. The original plan text follows.
+
+Original status: **Nothing below has been run on the VPS.** The only VPS contact so far was a read-only inspection; its results are in section 1. Each step needs Jame's go-ahead. The paid smoke run needs a separate approval.
 
 ## 1. What the VPS is today (read-only inspection, 20 Oct 2026)
 
@@ -148,5 +150,5 @@ A release is the exact local Git commit, packaged with `git archive` plus `SHA25
 - **Unproven until the VPS run:**
   - That Codex runs with a read-only rootfs and an in-memory `CODEX_HOME`. Readiness and the fake run check most of this.
   - The exact file name inside the release tarball. The Dockerfile expects `codex-x86_64-unknown-linux-musl` and fails the build if it is wrong.
-- **Not built yet:** a Claude worker container. The config refuses `claude` in linux-container mode.
+- **Claude worker container:** prepared 20 Oct 2026 as its own family, with its own images, login and checkpoints. See `docs/vps-claude-worker.md`.
 - **Not tested:** the helper's `check` and `login` paths run only as root with Docker, so they're untested locally. The `run`, `kill` and `list` paths and all refusals are tested with a stub `docker`.

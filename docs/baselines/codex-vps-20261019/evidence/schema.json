@@ -1,0 +1,79 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approved_source_references": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "assumptions": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "handoff_summary": {
+      "type": "string"
+    },
+    "missing_inputs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "objective": {
+      "type": "string"
+    },
+    "page_flow": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "review_notice": {
+      "enum": [
+        "DRAFT for Russell/Jame review. Not approved strategy, copy or knowledge."
+      ],
+      "type": "string"
+    },
+    "sections": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "cta_destination_requirements": {
+            "type": "string"
+          },
+          "cta_intent": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "purpose",
+          "cta_intent",
+          "cta_destination_requirements"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "objective",
+    "page_flow",
+    "sections",
+    "approved_source_references",
+    "assumptions",
+    "missing_inputs",
+    "handoff_summary",
+    "review_notice"
+  ],
+  "type": "object"
+}

@@ -8,7 +8,8 @@ container environment. Relay passes the task id, the worker name and the worker'
 argv; that argv runs only inside the container and cannot change its flags.
 
 Paths inside the container are fixed: the task folder is /work (read-only, with
-/work/out writable), the dedicated Codex login is /codex-home.
+/work/out writable). The dedicated Codex login is /codex-home; the dedicated Claude login is
+/claude-home. Each container gets only its own family's login.
 """
 
 from __future__ import annotations
@@ -21,21 +22,35 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..config import RelayConfig
+from .claude import claude_argv
 from .codex import codex_argv
 
 WORK = Path("/work")
 CONTAINER_CODEX = Path("/usr/local/bin/codex")
+CONTAINER_CLAUDE = Path("/usr/local/bin/claude")
 CONTAINER_FAKE = "/opt/relay-fake/fake_codex.py"
+CONTAINER_FAKE_CLAUDE = "/opt/relay-fake/fake_claude.py"
 TASK_ID_RE = re.compile(r"^task_[0-9a-f]{20}$")
+
+
+def helper_backend(cfg: RelayConfig, worker: str) -> str:
+    """The helper's backend name, which picks the pinned image and the credential family."""
+    if worker == "claude":
+        if cfg.claude_backend == "off":
+            raise ValueError("the claude worker is not enabled in this relay's config")
+        return "claude" if cfg.claude_backend == "claude" else "claude-fake"
+    return "codex" if cfg.worker == "codex" else "fake"
 
 
 def inner_argv(cfg: RelayConfig, worker: str) -> list[str]:
     """The worker argv as it runs inside the container (container paths only)."""
-    if worker == "claude":
-        raise ValueError("the claude worker is not available in linux-container mode yet")
-    if cfg.worker == "codex":
+    b = helper_backend(cfg, worker)
+    if b == "codex":
         return codex_argv(replace(cfg, codex_bin=CONTAINER_CODEX), WORK)
-    return ["/usr/bin/python3", "-I", CONTAINER_FAKE, "--mode", cfg.fake_mode,
+    if b == "claude":
+        return claude_argv(replace(cfg, claude_bin=CONTAINER_CLAUDE))
+    script = CONTAINER_FAKE_CLAUDE if b == "claude-fake" else CONTAINER_FAKE
+    return ["/usr/bin/python3", "-I", script, "--mode", cfg.fake_mode,
             "--output-last-message", str(WORK / "out" / "last_message.json")]
 
 
@@ -47,8 +62,8 @@ def container_command(cfg: RelayConfig, workspace: Path, worker: str) -> tuple[l
     task_id = workspace.name
     if not TASK_ID_RE.match(task_id):
         raise ValueError("unexpected task id for the container helper")
-    backend = "codex" if cfg.worker == "codex" else "fake"
-    return _helper(cfg, "run", task_id, backend, "--", *inner_argv(cfg, worker)), {"PATH": "/usr/bin:/bin"}
+    return (_helper(cfg, "run", task_id, helper_backend(cfg, worker), "--", *inner_argv(cfg, worker)),
+            {"PATH": "/usr/bin:/bin"})
 
 
 def _sha256(p: Path) -> str:
@@ -93,10 +108,11 @@ def running_containers(cfg: RelayConfig) -> list[str] | None:
     return [line.strip() for line in r.stdout.splitlines() if TASK_ID_RE.match(line.strip())]
 
 
-def helper_check(cfg: RelayConfig) -> dict[str, dict]:
-    """Run the helper's own readiness checks (local and container-only; no model call)."""
+def helper_check(cfg: RelayConfig, family: str = "codex") -> dict[str, dict]:
+    """Run the helper's own readiness checks for one worker family (no model call).
+    Claude results come back prefixed claude_."""
     try:
-        r = helper_call(cfg, "check", timeout=180)
+        r = helper_call(cfg, "check", *(() if family == "codex" else (family,)), timeout=180)
         data = json.loads(r.stdout)
         return {f"container_{k}": {"ok": bool(v.get("ok")), "detail": str(v.get("detail", ""))[:200]}
                 for k, v in data.items()}

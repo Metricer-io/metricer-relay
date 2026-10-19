@@ -18,11 +18,14 @@ def test_scripts_parse(script):
 
 
 def test_vps_configs_load_with_linux_isolation():
-    for name, worker in (("relay.fake.toml", "fake"), ("relay.codex.toml", "codex")):
+    for name, worker, claude in (("relay.fake.toml", "fake", "off"), ("relay.codex.toml", "codex", "off"),
+                                 ("relay.claude-fake.toml", "fake", "fake"), ("relay.claude.toml", "fake", "claude")):
         cfg = load_config(KIT / name)
         assert cfg.isolation == "linux-container" and cfg.worker == worker
-        assert cfg.claude_backend == "off" and cfg.token_file is None  # no listener
+        assert cfg.claude_backend == claude and cfg.token_file is None  # no listener
         assert str(cfg.context_root).endswith("contexts/synthetic")
+    real = load_config(KIT / "relay.claude.toml")
+    assert real.claude_model == "claude-sonnet-5-5" and real.claude_max_budget_usd == 0.5
 
 
 def test_worker_conf_example_matches_helper_keys_and_option_b():
@@ -31,6 +34,7 @@ def test_worker_conf_example_matches_helper_keys_and_option_b():
     used = [l.split("=", 1)[0] for l in conf.splitlines() if l and not l.startswith("#")]
     assert set(used) <= set(keys)
     assert "CRED_MODE=rw" in conf  # option B: dedicated ChatGPT device login on the VPS
+    assert "CLAUDE_CRED_DIR=/srv/metricer-relay/credentials/claude-home" in conf  # its own login folder
 
 
 def test_sudoers_allows_only_the_helper():
@@ -117,7 +121,8 @@ def test_real_smoke_script_calls_the_guard_before_anything_else():
     lines = (KIT / "real-smoke.sh").read_text().splitlines()
     first = next(i for i, l in enumerate(lines) if l.startswith("require_checkpoint2"))
     assert all("as_relay" not in l and "run_inspected_task" not in l for l in lines[:first])
-    assert any("CKPT3" in l and "die" in l for l in lines)  # one run only, recorded root-side
+    assert any('-e "$MARK"' in l and "die" in l for l in lines)  # one run only, recorded root-side
+    assert any("CKPT3_CLAUDE" in l and "MARK=" in l for l in lines)  # Claude has its own marker
 
 
 def test_install_renders_worker_conf_without_placeholders(tmp_path):
@@ -129,6 +134,7 @@ def test_install_renders_worker_conf_without_placeholders(tmp_path):
     script = f'''set -euo pipefail
 die() {{ echo "STOPPED: $*" >&2; exit 1; }}
 APP={KIT.parents[1]}; ETC={tmp_path}; CODEX_ID=sha256:{"c" * 64}; FAKE_ID=sha256:{"f" * 64}
+CLAUDE_ID=sha256:{"d" * 64}; CLAUDE_FAKE_ID=sha256:{"e" * 64}
 {snippet}
 echo rendered-ok'''
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
@@ -136,6 +142,7 @@ echo rendered-ok'''
     conf = (tmp_path / "worker.conf.new").read_text()
     body = [l for l in conf.splitlines() if l and not l.startswith("#")]
     assert "RUN_UID=997" in body and f"IMAGE_CODEX_ID=sha256:{'c' * 64}" in body
+    assert f"IMAGE_CLAUDE_ID=sha256:{'d' * 64}" in body and f"IMAGE_CLAUDE_FAKE_ID=sha256:{'e' * 64}" in body
     assert not any("<" in l for l in body)
     # The real placeholder check still fires on an unfilled value.
     (tmp_path / "bad").write_text("RUN_UID=<uid of relay>\n")
@@ -148,6 +155,27 @@ def test_worker_images_carry_the_prune_exclusion_label():
     codex_stage = text.split("AS codex", 1)[1].split("FROM ", 1)[0]
     assert 'LABEL metricer-relay.worker-image="1"' in codex_stage
     assert "FROM codex AS fake" in text  # fake inherits the label
+    claude_stage = text.split("AS claude\n", 1)[1].split("FROM ", 1)[0]
+    assert 'LABEL metricer-relay.worker-image="1"' in claude_stage
+    assert "FROM claude AS claude-fake" in text
+
+
+def test_claude_binary_is_pinned_by_version_and_checksum():
+    text = (KIT / "Dockerfile.worker").read_text()
+    assert "ARG CLAUDE_VERSION=2.1.303" in text
+    assert re.search(r"ARG CLAUDE_SHA256=[0-9a-f]{64}\n", text)
+    assert 'sha256sum -c -' in text.split("AS fetch-claude", 1)[1].split("FROM ", 1)[0]
+    # The Codex stages come first and do not depend on any Claude stage.
+    codex_part = text.split("AS fetch-claude", 1)[0].split("FROM ${BASE} AS fetch", 1)[1]
+    assert not any("claude" in l for l in codex_part.splitlines() if not l.startswith("#"))
+
+
+def test_claude_real_run_needs_its_own_fake_validation(kit):
+    assert kit["sh"]("record_checkpoint2 task_x /evidence").returncode == 0  # a Codex pass ...
+    r = kit["sh"]('require_checkpoint2 "$CKPT2_CLAUDE"')
+    assert r.returncode != 0 and "no successful fake-validation checkpoint" in r.stderr  # ... does not unlock Claude
+    assert kit["sh"]('record_checkpoint2 task_y /evidence "$CKPT2_CLAUDE"').returncode == 0
+    assert kit["sh"]('require_checkpoint2 "$CKPT2_CLAUDE"').returncode == 0
 
 
 def test_isolation_probe_targets_real_host_paths_and_docker_init():

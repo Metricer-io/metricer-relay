@@ -1,0 +1,21 @@
+   offered tool: functions.exec custom
+   offered tool: functions.wait function
+   offered tool: functions.request_user_input function
+   offered tool: functions.request_user_input_async function
+   offered tool: collaboration.followup_task function
+   offered tool: collaboration.interrupt_agent function
+   offered tool: collaboration.list_agents function
+   offered tool: collaboration.send_message function
+   offered tool: collaboration.spawn_agent function
+   offered tool: collaboration.wait_agent function
+additional_tools item (tool definitions)         developer  17565 chars   4179 tok
+You are Codex, an agent based on GPT-6. You and  developer  21769 chars   4212 tok
+<skills_instructions>                            developer   2059 chars    501 tok
+<permissions instructions>                       developer    341 chars     64 tok
+<collaboration_mode># Collaboration Mode: Defaul developer    920 chars    179 tok
+<multi_agent_role>You are `/root`, the primary a developer   2400 chars    530 tok
+<multi_agent_mode>Any earlier instruction enabli developer    271 chars     52 tok
+<environment_context>                            user         627 chars    198 tok
+# Metricer Relay task (one bounded run)          user        3326 chars    743 tok
+output schema (text.format)                      -           1011 chars    236 tok
+total o200k 10894

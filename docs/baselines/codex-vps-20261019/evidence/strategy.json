@@ -1,0 +1,60 @@
+{
+  "objective": "Outline a proposed demo-booking funnel using only the synthetic reporting-dashboard, agency-audience and 30-minute-demo facts.",
+  "page_flow": [
+    "Landing page: establish product category and audience relevance, then explain the demo next step.",
+    "Booking destination: select an available time and submit required booking details.",
+    "Confirmation: verify the booking and provide attendance and booking-management details."
+  ],
+  "sections": [
+    {
+      "name": "Product and audience orientation",
+      "purpose": "Introduce the reporting-dashboard category and its supplied audience: agency owners with 2–20 staff who report to clients monthly.",
+      "cta_intent": "Begin booking a demo.",
+      "cta_destination_requirements": "Booking destination must identify the product, disclose the 30-minute duration and provide available times with clear timezone handling."
+    },
+    {
+      "name": "Reporting context",
+      "purpose": "Connect the dashboard category to monthly client reporting without asserting unprovided capabilities, pain points or outcomes.",
+      "cta_intent": "None.",
+      "cta_destination_requirements": "No separate CTA proposed."
+    },
+    {
+      "name": "Demo expectations and booking transition",
+      "purpose": "Present the supplied 30-minute call format; reserve further agenda details until confirmed.",
+      "cta_intent": "Move visitors from reviewing demo details to choosing a time.",
+      "cta_destination_requirements": "Use the same booking destination; approved demo scope and meeting details must be available before implementation."
+    },
+    {
+      "name": "Booking",
+      "purpose": "Allow visitors to select an available slot and provide the information required to arrange the call.",
+      "cta_intent": "Confirm the selected demo appointment.",
+      "cta_destination_requirements": "Submission must create a booking and lead to confirmation with the selected date, time, timezone and attendance details. Required fields and privacy handling remain undefined."
+    },
+    {
+      "name": "Booking confirmation",
+      "purpose": "Confirm successful booking and explain the next step using verified meeting details.",
+      "cta_intent": "Support attendance and management of the booked appointment.",
+      "cta_destination_requirements": "Any calendar, cancellation or rescheduling action must use a valid destination tied to the confirmed appointment."
+    }
+  ],
+  "approved_source_references": [
+    "russell.instructions.synthetic",
+    "facts.product-audience.synthetic"
+  ],
+  "assumptions": [
+    "All supplied business facts are synthetic placeholders requiring validation.",
+    "The proposed Metricer funnel uses ExampleCo Analytics only as a placeholder product; their relationship is unconfirmed.",
+    "A landing page, booking calendar and confirmation step are proposed structure, not existing assets."
+  ],
+  "missing_inputs": [
+    "Confirmed product identity and relationship between Metricer and ExampleCo Analytics.",
+    "Approved product capabilities, demo scope and audience needs.",
+    "Approved supporting evidence or product visuals, if available.",
+    "Booking calendar URL, availability, host, timezone handling and meeting delivery details.",
+    "Required booking fields, qualification criteria and privacy requirements.",
+    "Confirmation, calendar invitation, cancellation and rescheduling requirements.",
+    "Traffic source and surrounding campaign context."
+  ],
+  "handoff_summary": "Structural draft for Russell/Jame review. Validate product identity, facts and booking requirements before developing copy or implementation.",
+  "review_notice": "DRAFT for Russell/Jame review. Not approved strategy, copy or knowledge."
+}

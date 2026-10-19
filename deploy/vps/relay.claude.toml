@@ -1,0 +1,23 @@
+# Metricer Relay on the Hostinger VPS (checkpoint C3: real Claude worker, one small synthetic run). Installed as /srv/metricer-relay/relay.claude.toml
+# (root:relay 0640). Relay runs as the `relay` user; workers run in containers via the helper.
+
+[relay]
+data_dir = "/srv/metricer-relay/data"
+context_root = "/opt/metricer-relay/app/contexts/synthetic"   # synthetic fixture only; no real context on the VPS
+worker = "fake"        # Codex-worker tasks here only reach the fake stand-in; this config is for Claude tasks
+fake_mode = "success"
+
+[isolation]
+mode = "linux-container"
+helper = "/usr/local/sbin/relay-worker-run"
+sudo = "/usr/bin/sudo"
+helper_conf = "/etc/metricer-relay/worker.conf"
+
+[claude]
+# Binary and login are fixed by the helper: /usr/local/bin/claude in the pinned claude image and the
+# dedicated VPS login (/srv/metricer-relay/credentials/claude-home) mounted as /claude-home.
+backend = "claude"
+model = "claude-sonnet-5-5"     # pinned so usage is attributable; the init event also reports it
+max_budget_usd = 0.50           # the CLI's own budget guard (its reported cost, checked between turns)
+
+# No [http] section: no listener on the VPS. Relay is driven over SSH.

@@ -8,11 +8,17 @@
 # (one task folder + the dedicated credentials) and environment. Relay supplies only
 # the task id, the backend name and the worker argv, which runs inside the container.
 #
-#   relay-worker-run run   <task_id> <codex|fake> -- <worker argv...>
+# Two worker families, each with its own image(s) and its own dedicated login:
+#   codex  (backends codex, fake)          -> /codex-home  from CRED_DIR
+#   claude (backends claude, claude-fake)  -> /claude-home from CLAUDE_CRED_DIR
+# A container only ever gets its own family's login folder.
+#
+#   relay-worker-run run   <task_id> <codex|fake|claude|claude-fake> -- <worker argv...>
 #   relay-worker-run kill  <task_id>
 #   relay-worker-run list
-#   relay-worker-run check            (readiness: no model call; see check_all)
-#   relay-worker-run login api-key|device   (root only, never via sudo: creates the dedicated login)
+#   relay-worker-run check [codex|claude]     (readiness: no model call; see check_all)
+#   relay-worker-run login api-key|device     (root only, never via sudo: the dedicated Codex login)
+#   relay-worker-run login claude [console]   (root only: the dedicated Claude login)
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -24,7 +30,7 @@ if [[ -z "${SUDO_USER:-}" && -n "${RELAY_WORKER_CONF:-}" ]]; then CONF=$RELAY_WO
 die() { echo "relay-worker-run: $*" >&2; exit 2; }
 
 # --- config: KEY=VALUE lines, known keys only, never sourced -------------------------
-KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET"
+KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET"
 for k in $KEYS; do unset "C_$k"; done   # values come from the config file only
 [[ -f "$CONF" ]] || die "missing config $CONF"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -40,6 +46,7 @@ done
 [[ "${C_RUN_UID}" =~ ^[1-9][0-9]*$ && "${C_RUN_GID}" =~ ^[1-9][0-9]*$ ]] || die "RUN_UID/RUN_GID must be non-root numeric ids"
 DOCKER=${C_DOCKER}
 C_BLOCKED_TARGETS=${C_BLOCKED_TARGETS:-}; C_ALLOWED_TARGET=${C_ALLOWED_TARGET:-}
+C_CLAUDE_CRED_DIR=${C_CLAUDE_CRED_DIR:-}; C_CLAUDE_ALLOWED_TARGET=${C_CLAUDE_ALLOWED_TARGET:-}
 
 valid_task() { [[ "$1" =~ ^task_[0-9a-f]{20}$ ]]; }
 
@@ -54,8 +61,16 @@ image_for() {
     codex) echo "${C_IMAGE_CODEX} ${C_IMAGE_CODEX_ID}" ;;
     fake)  [[ -n "${C_IMAGE_FAKE:-}" && -n "${C_IMAGE_FAKE_ID:-}" ]] || die "fake image not configured"
            echo "${C_IMAGE_FAKE} ${C_IMAGE_FAKE_ID}" ;;
+    claude) [[ -n "${C_IMAGE_CLAUDE:-}" && -n "${C_IMAGE_CLAUDE_ID:-}" ]] || die "claude image not configured"
+           echo "${C_IMAGE_CLAUDE} ${C_IMAGE_CLAUDE_ID}" ;;
+    claude-fake) [[ -n "${C_IMAGE_CLAUDE_FAKE:-}" && -n "${C_IMAGE_CLAUDE_FAKE_ID:-}" ]] || die "claude-fake image not configured"
+           echo "${C_IMAGE_CLAUDE_FAKE} ${C_IMAGE_CLAUDE_FAKE_ID}" ;;
     *) die "unknown backend $1" ;;
   esac
+}
+
+family_of() {  # backend -> credential family
+  case "$1" in codex|fake) echo codex ;; claude|claude-fake) echo claude ;; *) die "unknown backend $1" ;; esac
 }
 
 verify_image() {  # the tag must still point at the pinned image id
@@ -68,8 +83,12 @@ verify_image() {  # the tag must still point at the pinned image id
 # Credentials: ro (API-key login) = a fresh in-memory /codex-home per run with only auth.json
 # bind-mounted read-only into it, so nothing persists and the key file cannot change.
 # rw (ChatGPT device login) = the dedicated folder itself, because token refresh rewrites auth.json.
-cred_flags() {
-  if [[ "${C_CRED_MODE}" == ro ]]; then
+# Claude (its own family): the dedicated folder from `login claude`, read-write because the CLI
+# refreshes its OAuth token and keeps its state file (.claude.json) there.
+cred_flags() {  # <family>
+  if [[ "$1" == claude ]]; then
+    printf '%s\n' --mount "type=bind,src=${C_CLAUDE_CRED_DIR},dst=/claude-home"
+  elif [[ "${C_CRED_MODE}" == ro ]]; then
     printf '%s\n' --tmpfs "/codex-home:rw,nosuid,nodev,noexec,size=32m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
       --mount "type=bind,src=${C_CRED_DIR}/auth.json,dst=/codex-home/auth.json,readonly"
   else
@@ -77,7 +96,7 @@ cred_flags() {
   fi
 }
 
-run_flags() {  # <task_id> <task_dir>
+run_flags() {  # <task_id> <task_dir> <family>
   printf '%s\n' \
     run --rm -i --init --name "relay-$1" --hostname relay-worker \
     --label metricer-relay.worker=1 --label "metricer-relay.task=$1" \
@@ -89,11 +108,20 @@ run_flags() {  # <task_id> <task_dir>
     --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
     --mount "type=bind,src=$2,dst=/work,readonly" \
     --mount "type=bind,src=$2/out,dst=/work/out" \
-    --env HOME=/tmp --env TMPDIR=/tmp --env CODEX_HOME=/codex-home --env LANG=C.UTF-8 --env NO_COLOR=1
-  cred_flags
+    --env HOME=/tmp --env TMPDIR=/tmp
+  if [[ "$3" == claude ]]; then
+    printf '%s\n' --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp --env LANG=C.UTF-8 --env NO_COLOR=1 \
+      --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+  else
+    printf '%s\n' --env CODEX_HOME=/codex-home --env LANG=C.UTF-8 --env NO_COLOR=1
+  fi
+  cred_flags "$3"
 }
 
-cred_ok() {
+cred_ok() {  # <family>
+  if [[ "$1" == claude ]]; then
+    [[ -n "${C_CLAUDE_CRED_DIR}" ]] && owned_dir "${C_CLAUDE_CRED_DIR}"; return
+  fi
   owned_dir "${C_CRED_DIR}" || return 1
   [[ "${C_CRED_MODE}" == rw ]] && return 0
   local f="${C_CRED_DIR}/auth.json"
@@ -101,21 +129,24 @@ cred_ok() {
 }
 
 cmd_run() {
-  [[ $# -ge 4 && "$3" == "--" ]] || die "usage: run <task_id> <codex|fake> -- <argv...>"
-  local task=$1 backend=$2; shift 3
+  [[ $# -ge 4 && "$3" == "--" ]] || die "usage: run <task_id> <codex|fake|claude|claude-fake> -- <argv...>"
+  local task=$1 backend=$2 family; shift 3
   valid_task "$task" || die "invalid task id"
   case "$backend" in
     codex) [[ "$1" == /usr/local/bin/codex ]] || die "codex argv must start with /usr/local/bin/codex" ;;
     fake)  [[ "$1" == /usr/bin/python3 && "${3:-}" == /opt/relay-fake/fake_codex.py ]] || die "fake argv must run /opt/relay-fake/fake_codex.py" ;;
+    claude) [[ "$1" == /usr/local/bin/claude ]] || die "claude argv must start with /usr/local/bin/claude" ;;
+    claude-fake) [[ "$1" == /usr/bin/python3 && "${3:-}" == /opt/relay-fake/fake_claude.py ]] || die "claude-fake argv must run /opt/relay-fake/fake_claude.py" ;;
     *) die "unknown backend $backend" ;;
   esac
+  family=$(family_of "$backend")
   local dir="${C_DATA_DIR}/tasks/$task"
   owned_dir "$dir" || die "task folder missing, a symlink, or not owned by the relay user"
   owned_dir "$dir/out" || die "task out folder missing, a symlink, or not owned by the relay user"
-  cred_ok || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
+  cred_ok "$family" || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
   read -r image image_id <<<"$(image_for "$backend")"
   verify_image "$image" "$image_id"
-  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir")
+  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" "$family")
   exec "$DOCKER" "${flags[@]}" "$image_id" "$@"
 }
 
@@ -131,8 +162,8 @@ cmd_list() {
 
 # --- readiness ------------------------------------------------------------------------
 json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/ }; printf '%s' "${s:0:300}"; }
-OUT=()
-result() { OUT+=("\"$1\": {\"ok\": $2, \"detail\": \"$(json_escape "$3")\"}"); }
+OUT=(); P=""   # P: result-name prefix ("claude_" for `check claude`)
+result() { OUT+=("\"$P$1\": {\"ok\": $2, \"detail\": \"$(json_escape "$3")\"}"); }
 
 # Runs inside a check container with the exact worker flags. Prints "name ok|fail detail".
 PROBE='set +e
@@ -143,21 +174,26 @@ nnp=$(awk "/^NoNewPrivs/{print \$2}" /proc/self/status); echo "no_new_privileges
 touch /etc/relay-probe 2>/dev/null && echo "rootfs_read_only fail writable" || echo "rootfs_read_only ok"
 touch /work/relay-probe 2>/dev/null && echo "work_read_only fail writable" || echo "work_read_only ok"
 touch /work/out/.relay-probe 2>/dev/null && rm -f /work/out/.relay-probe && echo "out_writable ok" || echo "out_writable fail not writable"
-hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv/metricer-relay /opt/metricer-relay /root/.ssh /host; do [ -e "$p" ] && hidden="$hidden $p"; done
+hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv/metricer-relay /opt/metricer-relay /root/.ssh /host $OTHER_CREDS; do [ -e "$p" ] && hidden="$hidden $p"; done
 [ -z "$(ls -A /srv 2>/dev/null)" ] || hidden="$hidden /srv(not empty)"
 echo "host_paths_absent $( [ -z "$hidden" ] && echo ok || echo fail )${hidden:- none visible}"
-extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/(usr/)?sbin/docker-init$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
-echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:-/work /work/out /codex-home only}"
+extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/(usr/)?sbin/docker-init$|^/work$|^/work/out$|^$CREDS(/auth.json)?$" | tr "\n" " ")
+echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:-/work /work/out $CREDS only}"
 grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
 bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done
 echo "egress_blocked $( [ -z "$bad" ] && echo ok || echo fail )${bad:- all blocked}"
 h=${ALLOWED%:*}; p=${ALLOWED##*:}; echo "egress_https $( [ "$(t "$h" "$p")" = open ] && echo ok || echo fail ) $ALLOWED"
 '
 
-check_all() {
-  local ok
-  for b in codex fake; do
+check_all() {  # [codex|claude]
+  local fam=${1:-codex} ok
+  case "$fam" in codex) P="" ;; claude) P="claude_" ;; *) die "usage: check [codex|claude]" ;; esac
+  local backends="codex fake" creds=/codex-home other=/claude-home allowed=${C_ALLOWED_TARGET}
+  if [[ $fam == claude ]]; then backends="claude claude-fake" creds=/claude-home other=/codex-home allowed=${C_CLAUDE_ALLOWED_TARGET}; fi
+  for b in $backends; do
     [[ $b == fake && -z "${C_IMAGE_FAKE:-}" ]] && continue
+    [[ $b == claude && -z "${C_IMAGE_CLAUDE:-}" ]] && { result "image_$b" false "IMAGE_CLAUDE not configured"; continue; }
+    [[ $b == claude-fake && -z "${C_IMAGE_CLAUDE_FAKE:-}" ]] && { result "image_$b" false "IMAGE_CLAUDE_FAKE not configured"; continue; }
     read -r image image_id <<<"$(image_for "$b")"
     if got=$("$DOCKER" image inspect --format '{{.Id}}' "$image" 2>/dev/null) && [[ "$got" == "$image_id" ]]; then
       result "image_$b" true "$image = $image_id"; else result "image_$b" false "$image not pinned to $image_id (got ${got:-none})"; fi
@@ -166,21 +202,42 @@ check_all() {
      && [[ "$net" == "bridge icc=false ipv6=false internal=false" ]]; then result network true "$net"; else result network false "${net:-network ${C_NETWORK} missing}"; fi
   if iptables -C DOCKER-USER -i br-relay -j RELAY-WORKER 2>/dev/null && iptables -C INPUT -i br-relay -j DROP 2>/dev/null; then
     result firewall true "DOCKER-USER -> RELAY-WORKER and INPUT drop for br-relay present"; else result firewall false "relay firewall rules missing (run relay-firewall apply)"; fi
-  cred_ok && result credentials true "${C_CRED_DIR} owned by uid ${C_RUN_UID}, mounted ${C_CRED_MODE}" \
-    || result credentials false "${C_CRED_DIR} (or its auth.json) missing, symlink, readable by others, or not owned by uid ${C_RUN_UID}"
+  if [[ $fam == claude ]]; then
+    cred_ok claude && result credentials true "${C_CLAUDE_CRED_DIR} owned by uid ${C_RUN_UID}, mounted rw at /claude-home" \
+      || result credentials false "CLAUDE_CRED_DIR ${C_CLAUDE_CRED_DIR:-unset} missing, symlink, or not owned by uid ${C_RUN_UID} (mode 0700)"
+  else
+    cred_ok codex && result credentials true "${C_CRED_DIR} owned by uid ${C_RUN_UID}, mounted ${C_CRED_MODE}" \
+      || result credentials false "${C_CRED_DIR} (or its auth.json) missing, symlink, readable by others, or not owned by uid ${C_RUN_UID}"
+  fi
   owned_dir "${C_DATA_DIR}" && result data_dir true "${C_DATA_DIR}" || result data_dir false "${C_DATA_DIR} missing or not owned by uid ${C_RUN_UID}"
 
-  # Isolation probe and Codex checks in containers with the real worker flags.
-  local task="task_00000000000000000000" dir="${C_DATA_DIR}/tasks/task_00000000000000000000"
+  # Isolation probe and worker checks in containers with the real worker flags.
+  local task="task_00000000000000000000" dir="${C_DATA_DIR}/tasks/task_00000000000000000000" main
+  [[ $fam == claude ]] && main=claude || main=codex
+  if [[ $fam == claude ]] && ! { [[ -n "${C_IMAGE_CLAUDE:-}" ]] && cred_ok claude; }; then
+    result probe false "claude image or credentials not configured; container checks skipped"
+    local IFS=,; printf '{%s}\n' "${OUT[*]}"; return
+  fi
   rm -rf -- "$dir"; install -d -m 0700 -o "${C_RUN_UID}" -g "${C_RUN_GID}" "$dir" "$dir/out"
-  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir")
-  read -r _ image_id <<<"$(image_for codex)"
+  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" "$fam")
+  read -r _ image_id <<<"$(image_for "$main")"
   while read -r name status detail; do
     [[ -n "$name" ]] || continue
     [[ "$status" == ok ]] && ok=true || ok=false
     result "$name" "$ok" "$detail"
-  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=${C_ALLOWED_TARGET}" \
-             "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
+  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=$allowed" \
+             --env "CREDS=$creds" --env "OTHER_CREDS=$other" "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
+  if [[ $fam == claude ]]; then
+    check_claude "$image_id"
+  else
+    check_codex "$image_id"
+  fi
+  rm -rf -- "$dir"
+  local IFS=,; printf '{%s}\n' "${OUT[*]}"
+}
+
+check_codex() {  # <image id>; uses $flags
+  local image_id=$1 v s d reach
   if v=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex --version </dev/null 2>&1); then result codex_version true "$v"; else result codex_version false "$v"; fi
   if s=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex login status </dev/null 2>&1) && [[ "$s" == *"Logged in"* || "$s" == *"logged in"* ]] && [[ "$s" != *"Not logged in"* ]]; then
     result codex_auth true "logged in (dedicated credentials)"; else result codex_auth false "not logged in"; fi
@@ -194,13 +251,49 @@ check_all() {
     [[ -n "$reach" ]] && result provider_tls true "doctor: provider reachable over HTTPS, TLS verified" \
       || result provider_tls false "doctor: provider not reachable (see codex doctor --json)"
   else result provider_tls false "codex doctor did not run"; fi
-  rm -rf -- "$dir"
-  local IFS=,; printf '{%s}\n' "${OUT[*]}"
+}
+
+# Claude: version, login state (method only, never the account), and provider TLS. The TLS check
+# runs in the claude-fake image (same image plus python3) with the worker's flags: one unauthenticated
+# HEAD https://api.anthropic.com/ with certificate verification on. No credentials, no prompt, no inference.
+TLS_PROBE='import http.client, ssl, sys
+c = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=10, context=ssl.create_default_context())
+try:
+    c.request("HEAD", "/"); print("ok HTTP", c.getresponse().status, "TLS verified")
+except Exception as e:
+    print("fail", type(e).__name__, str(e)[:120]); sys.exit(1)'
+
+check_claude() {  # <image id>; uses $flags
+  local image_id=$1 v s m t
+  if v=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/claude --version </dev/null 2>&1); then result version true "$v"; else result version false "$v"; fi
+  s=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/claude auth status --json </dev/null 2>/dev/null || true)
+  m=$(grep -o '"authMethod": *"[A-Za-z0-9_.-]*"' <<<"$s" | head -1 | sed 's/.*"\([^"]*\)"$/\1/' || true)
+  if grep -q '"loggedIn": *true' <<<"$s"; then result auth true "logged in (${m:-unknown method}), dedicated credentials"
+  else result auth false "not logged in; run: relay-worker-run login claude"; fi
+  if [[ -n "${C_IMAGE_CLAUDE_FAKE:-}" ]]; then
+    read -r _ t <<<"$(image_for claude-fake)"
+    if v=$("$DOCKER" "${flags[@]}" "$t" /usr/bin/python3 -I -c "$TLS_PROBE" </dev/null 2>&1); then result provider_tls true "$v"
+    else result provider_tls false "${v:-TLS probe did not run}"; fi
+  else result provider_tls false "IMAGE_CLAUDE_FAKE not configured (it hosts the TLS probe)"; fi
 }
 
 cmd_login() {
   # Root only, from Jame's own SSH session; refused through sudo so Relay can never re-login.
   [[ $EUID -eq 0 && -z "${SUDO_USER:-}" ]] || die "login must be run directly as root, not through sudo"
+  if [[ "${1:-}" == claude ]]; then
+    [[ -n "${C_CLAUDE_CRED_DIR}" ]] && owned_dir "${C_CLAUDE_CRED_DIR}" || die "create CLAUDE_CRED_DIR (owner relay, mode 0700) first"
+    read -r image image_id <<<"$(image_for claude)"
+    verify_image "$image" "$image_id"
+    local how=--claudeai
+    case "${2:-}" in "") ;; console) how=--console ;; *) die "usage: login claude [console]" ;; esac
+    exec "$DOCKER" run --rm -it --user "${C_RUN_UID}:${C_RUN_GID}" --read-only --cap-drop ALL \
+      --security-opt no-new-privileges=true --network "${C_NETWORK}" \
+      --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
+      --mount "type=bind,src=${C_CLAUDE_CRED_DIR},dst=/claude-home" \
+      --env HOME=/tmp --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp \
+      --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+      "$image_id" /usr/local/bin/claude auth login "$how"
+  fi
   owned_dir "${C_CRED_DIR}" || die "create ${C_CRED_DIR} (owner relay, mode 0700) first"
   read -r _ image_id <<<"$(image_for codex)"
   verify_image "${C_IMAGE_CODEX}" "$image_id"
@@ -212,7 +305,7 @@ cmd_login() {
   case "${1:-}" in
     api-key) exec "$DOCKER" "${base[@]}" "$image_id" /usr/local/bin/codex login --with-api-key ;;   # key on stdin
     device)  exec "$DOCKER" "${base[@]}" -t "$image_id" /usr/local/bin/codex login --device-auth ;;
-    *) die "usage: login api-key|device" ;;
+    *) die "usage: login api-key|device|claude [console]" ;;
   esac
 }
 
@@ -221,6 +314,6 @@ case "${1:-}" in
   login) shift; cmd_login "$@" ;;
   kill)  shift; cmd_kill "$@" ;;
   list)  cmd_list ;;
-  check) check_all ;;
+  check) shift; check_all "$@" ;;
   *) die "usage: run|kill|list|check|login" ;;
 esac

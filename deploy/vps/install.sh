@@ -34,7 +34,8 @@ log "1. relay user and folders"
 getent passwd relay >/dev/null || useradd --system --user-group --home-dir "$SRV" --no-create-home --shell /usr/sbin/nologin relay
 install -d -m 0755 -o root -g root "$OPT" "$OPT/releases" "$ETC"
 install -d -m 0750 -o root -g relay "$SRV"
-install -d -m 0700 -o relay -g relay "$SRV/data" "$SRV/data/tasks" "$SRV/credentials" "$SRV/credentials/codex-home"
+install -d -m 0700 -o relay -g relay "$SRV/data" "$SRV/data/tasks" "$SRV/credentials" "$SRV/credentials/codex-home" \
+  "$SRV/credentials/claude-home"
 
 log "2. code at $OPT/releases/$ID (root-owned, read-only to relay)"
 if [[ ! -d "$OPT/releases/$ID" ]]; then
@@ -51,12 +52,17 @@ python3 -c 'import ensurepip' 2>/dev/null || { apt-get update -q && apt-get inst
   || "$PY" -m pip install -q --disable-pip-version-check --no-deps "$APP"
 "$PY" -c 'import metricer_relay, fastmcp; print("metricer_relay ok, fastmcp", fastmcp.__version__)'
 
-log "4. worker images (pinned base, verified Codex)"
+log "4. worker images (pinned base, verified Codex and Claude Code)"
 docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target codex -t metricer-relay-worker:codex-0.162.0-alpha.17.2 "$APP"
 docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target fake -t metricer-relay-worker:fake "$APP"
+docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target claude -t metricer-relay-worker:claude-2.1.303 "$APP"
+docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target claude-fake -t metricer-relay-worker:claude-fake "$APP"
 CODEX_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:codex-0.162.0-alpha.17.2)
 FAKE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:fake)
+CLAUDE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:claude-2.1.303)
+CLAUDE_FAKE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:claude-fake)
 echo "codex image $CODEX_ID"; echo "fake image  $FAKE_ID"
+echo "claude image $CLAUDE_ID"; echo "claude-fake image $CLAUDE_FAKE_ID"
 
 log "5. worker network"
 docker network inspect relay-worker >/dev/null 2>&1 || docker network create --driver bridge --subnet "$SUBNET" \
@@ -64,6 +70,7 @@ docker network inspect relay-worker >/dev/null 2>&1 || docker network create --d
 
 log "6. helper config and firewall config"
 sed -e "s/^IMAGE_CODEX_ID=.*/IMAGE_CODEX_ID=$CODEX_ID/" -e "s/^IMAGE_FAKE_ID=.*/IMAGE_FAKE_ID=$FAKE_ID/" \
+    -e "s/^IMAGE_CLAUDE_ID=.*/IMAGE_CLAUDE_ID=$CLAUDE_ID/" -e "s/^IMAGE_CLAUDE_FAKE_ID=.*/IMAGE_CLAUDE_FAKE_ID=$CLAUDE_FAKE_ID/" \
     -e "s/^RUN_UID=.*/RUN_UID=$(id -u relay)/" -e "s/^RUN_GID=.*/RUN_GID=$(id -g relay)/" \
     "$APP/deploy/vps/worker.conf.example" > "$ETC/worker.conf.new"
 grep -v '^#' "$ETC/worker.conf.new" | grep -q '<' && die "worker.conf still has placeholders"   # comments may contain <...>
@@ -83,12 +90,13 @@ visudo -cf "$APP/deploy/vps/sudoers.relay" && install -m 0440 -o root -g root "$
 visudo -c >/dev/null
 
 log "8. relay configs"
-for f in relay.fake.toml relay.codex.toml; do install -m 0640 -o root -g relay "$APP/deploy/vps/$f" "$SRV/$f"; done
+for f in relay.fake.toml relay.codex.toml relay.claude-fake.toml relay.claude.toml; do install -m 0640 -o root -g relay "$APP/deploy/vps/$f" "$SRV/$f"; done
 
 log "9. production unchanged?"
 prod_state > "$LOGDIR/production-after.txt"
 diff -u "$LOGDIR/production-before.txt" "$LOGDIR/production-after.txt" && echo "production containers: same ids, none restarted"
 
-log "DEPLOYED $ID. Next (still checkpoint 1), create the dedicated device login:"
-echo "  /usr/local/sbin/relay-worker-run login device      # shows a code; approve it in your browser"
-echo "Then checkpoint 2: bash $APP/deploy/vps/validate-fake.sh"
+log "DEPLOYED $ID. Next (still checkpoint 1), the dedicated logins (only those not yet created):"
+echo "  /usr/local/sbin/relay-worker-run login device      # Codex: shows a code; approve it in your browser"
+echo "  /usr/local/sbin/relay-worker-run login claude      # Claude: shows a URL; paste the code back (add 'console' for API billing)"
+echo "Then checkpoint 2: bash $APP/deploy/vps/validate-fake.sh [codex|claude]"

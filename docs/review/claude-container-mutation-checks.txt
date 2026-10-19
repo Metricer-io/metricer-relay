@@ -1,0 +1,7 @@
+CAUGHT helper: claude family also gets the codex login: 1 failed, 11 passed in 5.49s
+CAUGHT helper: any claude argv0: 1 failed, 18 passed in 6.87s
+CAUGHT helper: claude login folder unchecked: 1 failed, 13 passed in 7.75s
+CAUGHT helper: claude env leaks CODEX_HOME: 1 failed, 11 passed in 5.43s
+CAUGHT relay: fake claude routed to the codex fake image: 1 failed, 2 passed in 0.04s
+CAUGHT relay: claude config always runs codex checks: 1 failed, 4 passed in 1.21s
+CAUGHT kit: claude real run accepts the codex record: 1 failed, 49 passed in 13.16s

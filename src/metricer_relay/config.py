@@ -59,7 +59,7 @@ class RelayConfig:
     codex_model: str | None = None
     codex_home: Path | None = None
     # Claude worker (tasks with worker="claude"). "off" refuses such tasks; "fake" uses the
-    # deterministic stand-in; "claude" runs the Claude Code CLI under the same sandbox.
+    # deterministic stand-in; "claude" runs the Claude Code CLI under the same isolation.
     claude_backend: ClaudeBackend = "off"
     claude_bin: Path | None = None
     claude_config_dir: Path | None = None
@@ -88,8 +88,6 @@ class RelayConfig:
             for name in ("container_helper", "container_sudo", "container_helper_conf"):
                 if not getattr(self, name).is_absolute():
                     raise ConfigError(f"[isolation] {name} must be an absolute path")
-            if self.claude_backend == "claude":
-                raise ConfigError("the Claude CLI is not supported in linux-container mode yet")
         if self.worker == "codex" and self.isolation == "macos-sandbox":
             if self.codex_bin is None or not self.codex_bin.is_absolute():
                 raise ConfigError("worker=codex needs an absolute codex_bin path")
@@ -102,7 +100,9 @@ class RelayConfig:
                 raise ConfigError("[codex] home must be a dedicated folder, not ~ or ~/.codex")
         if self.claude_backend not in ("off", "fake", "claude"):
             raise ConfigError("[claude] backend must be 'off', 'fake' or 'claude'")
-        if self.claude_backend == "claude":
+        # In linux-container mode the helper owns the Claude binary and its dedicated login
+        # (/usr/local/bin/claude and /claude-home inside the container), so neither is configured here.
+        if self.claude_backend == "claude" and self.isolation == "macos-sandbox":
             if self.claude_bin is None or not self.claude_bin.is_absolute():
                 raise ConfigError("[claude] backend = 'claude' needs an absolute bin path")
             # Like CODEX_HOME: the config dir is inside the sandbox, so it must hold only Relay's own login.

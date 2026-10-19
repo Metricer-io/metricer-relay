@@ -1,0 +1,113 @@
+{
+  "ready": true,
+  "checks": {
+    "data_dir": {
+      "ok": true,
+      "detail": "/srv/metricer-relay/data"
+    },
+    "context_registry": {
+      "ok": true,
+      "detail": "package 'russell-synthetic-fixture' v2026-10-19.1, 4 entries (SYNTHETIC fixture: real Russell context still missing)"
+    },
+    "worker": {
+      "ok": true,
+      "detail": "codex"
+    },
+    "container_helper_file": {
+      "ok": true,
+      "detail": "/usr/local/sbin/relay-worker-run root-owned, not group/world-writable"
+    },
+    "container_helper_conf_file": {
+      "ok": true,
+      "detail": "/etc/metricer-relay/worker.conf root-owned, not group/world-writable"
+    },
+    "container_image_codex": {
+      "ok": true,
+      "detail": "metricer-relay-worker:codex-0.162.0-alpha.17.2 = sha256:53bdaea573a7845b6eb21c2315ea5c73c8f559f2629183b6048f6059ec342188"
+    },
+    "container_image_fake": {
+      "ok": true,
+      "detail": "metricer-relay-worker:fake = sha256:3cc8e287105fc76889ac181fb28ba139ca7fd218b204e5e47fd93a9fa383e47c"
+    },
+    "container_network": {
+      "ok": true,
+      "detail": "bridge icc=false ipv6=false internal=false"
+    },
+    "container_firewall": {
+      "ok": true,
+      "detail": "DOCKER-USER -> RELAY-WORKER and INPUT drop for br-relay present"
+    },
+    "container_credentials": {
+      "ok": true,
+      "detail": "/srv/metricer-relay/credentials/codex-home owned by uid 997, mounted rw"
+    },
+    "container_data_dir": {
+      "ok": true,
+      "detail": "/srv/metricer-relay/data"
+    },
+    "container_uid": {
+      "ok": true,
+      "detail": "uid=997"
+    },
+    "container_no_capabilities": {
+      "ok": true,
+      "detail": "CapEff=0000000000000000"
+    },
+    "container_no_new_privileges": {
+      "ok": true,
+      "detail": "NoNewPrivs=1"
+    },
+    "container_rootfs_read_only": {
+      "ok": true,
+      "detail": ""
+    },
+    "container_work_read_only": {
+      "ok": true,
+      "detail": ""
+    },
+    "container_out_writable": {
+      "ok": true,
+      "detail": ""
+    },
+    "container_host_paths_absent": {
+      "ok": true,
+      "detail": "none visible"
+    },
+    "container_only_expected_mounts": {
+      "ok": true,
+      "detail": "/work /work/out /codex-home only"
+    },
+    "container_no_host_tls_store": {
+      "ok": true,
+      "detail": "image CA bundle only"
+    },
+    "container_egress_blocked": {
+      "ok": true,
+      "detail": "all blocked"
+    },
+    "container_egress_https": {
+      "ok": true,
+      "detail": "chatgpt.com:443"
+    },
+    "container_codex_version": {
+      "ok": true,
+      "detail": "codex-cli 0.162.0-alpha.17.2"
+    },
+    "container_codex_auth": {
+      "ok": true,
+      "detail": "logged in (dedicated credentials)"
+    },
+    "container_provider_tls": {
+      "ok": true,
+      "detail": "doctor: provider reachable over HTTPS, TLS verified"
+    },
+    "orphan_workers": {
+      "ok": true,
+      "detail": "none"
+    }
+  },
+  "http_mode": {
+    "ok": false,
+    "detail": "no token file; run add-token before serve --http"
+  }
+}

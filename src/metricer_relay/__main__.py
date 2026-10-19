@@ -110,7 +110,12 @@ def _container_readiness(cfg: RelayConfig, add, checks: dict) -> None:
             add(name, ok, f"{p} root-owned, not group/world-writable" if ok else f"{p} must be root-owned and not writable by others")
         except OSError:
             add(name, False, f"{p} not found")
-    checks.update(container_mod.helper_check(cfg))
+    # Codex-family checks for Codex configs; Claude-family checks whenever the Claude worker is on.
+    # A Claude config (worker = "fake", [claude] backend on) does not depend on the Codex login.
+    if cfg.worker == "codex" or cfg.claude_backend == "off":
+        checks.update(container_mod.helper_check(cfg))
+    if cfg.claude_backend != "off":
+        checks.update(container_mod.helper_check(cfg, "claude"))
     running = container_mod.running_containers(cfg)
     if running is None:
         add("orphan_workers", False, "the container helper could not list worker containers")

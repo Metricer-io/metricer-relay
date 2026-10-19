@@ -1,0 +1,69 @@
+started job_6738d0d8f4794a9eb944
+{
+  "job_id": "job_6738d0d8f4794a9eb944",
+  "task_id": "task_20c5982519d94f749d06",
+  "state": "succeeded",
+  "error": null,
+  "summary": {
+    "objective": "Outline a proposed demo-booking funnel using only the synthetic reporting-dashboard, agency-audience and 30-minute-demo facts.",
+    "page_flow": [
+      "Landing page: establish product category and audience relevance, then explain the demo next step.",
+      "Booking destination: select an available time and submit required booking details.",
+      "Confirmation: verify the booking and provide attendance and booking-management details."
+    ],
+    "section_count": 5,
+    "missing_inputs": [
+      "Confirmed product identity and relationship between Metricer and ExampleCo Analytics.",
+      "Approved product capabilities, demo scope and audience needs.",
+      "Approved supporting evidence or product visuals, if available.",
+      "Booking calendar URL, availability, host, timezone handling and meeting delivery details.",
+      "Required booking fields, qualification criteria and privacy requirements.",
+      "Confirmation, calendar invitation, cancellation and rescheduling requirements.",
+      "Traffic source and surrounding campaign context."
+    ],
+    "assumption_count": 3,
+    "approved_source_references": [
+      "russell.instructions.synthetic",
+      "facts.product-audience.synthetic"
+    ],
+    "handoff_summary": "Structural draft for Russell/Jame review. Validate product identity, facts and booking requirements before developing copy or implementation.",
+    "review_notice": "DRAFT for Russell/Jame review. Not approved strategy, copy or knowledge."
+  },
+  "artifacts": [
+    {
+      "path": "tasks/task_20c5982519d94f749d06/manifest.json",
+      "bytes": 5786
+    },
+    {
+      "path": "tasks/task_20c5982519d94f749d06/prompt.md",
+      "bytes": 3326
+    },
+    {
+      "path": "tasks/task_20c5982519d94f749d06/out/events.jsonl",
+      "bytes": 4522
+    },
+    {
+      "path": "tasks/task_20c5982519d94f749d06/out/stderr_tail.txt",
+      "bytes": 0
+    },
+    {
+      "path": "tasks/task_20c5982519d94f749d06/out/last_message.json",
+      "bytes": 3756
+    },
+    {
+      "path": "tasks/task_20c5982519d94f749d06/out/strategy.json",
+      "bytes": 3756
+    }
+  ],
+  "notes": [
+    "worker diagnostic: Code Mode is unavailable because code-mode host is disabled. Code mode will fail closed; enable `features.code_mode_host` and install `codex-code-mode-host`."
+  ],
+  "usage": {
+    "source": "worker turn.completed event",
+    "input_tokens": 12615,
+    "cached_input_tokens": 0,
+    "output_tokens": 722,
+    "reasoning_output_tokens": 0
+  },
+  "review_status": "draft, pending Russell/Jame review"
+}
