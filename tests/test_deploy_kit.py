@@ -237,6 +237,11 @@ def test_integration_service_runs_as_its_own_user_on_loopback():
     # The service never starts without the owner sign-in, and the owner sets it up in their own terminal.
     assert script.index("oauth owner-setup") < script.index("systemctl restart metricer-relay-it")
     assert 'relay-it 600' in script and "grokbot" not in script
+    # The token file lives in a root-owned folder: root creates it (root:relay-it 0640) and runs add-token;
+    # the service can read the hashes but not add tokens.
+    assert 'install -m 0640 -o root -g relay-it /dev/null "$IT/tokens"' in script
+    assert "runuser -u relay-it -- \"$PY\" -m metricer_relay --config \"$IT/relay.it.toml\" add-token" not in script
+    assert script.index('"$IT/tokens"') < script.index('add-token "$client"')
 
 
 def test_oauth_paths_routed_by_traefik_match_the_server(tmp_path, ctx_root):

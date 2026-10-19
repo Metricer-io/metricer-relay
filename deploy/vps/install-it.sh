@@ -23,11 +23,15 @@ install -d -m 0700 -o relay-it -g relay-it "$IT/data" "$IT/data/tasks"
 install -m 0640 -o root -g relay-it "$APP/deploy/vps/relay.it.toml" "$IT/relay.it.toml"
 install -d -m 0700 -o relay-it -g relay-it "$IT/oauth"
 install -d -m 0700 -o root -g root "$SECRETS"
+# Token hashes: written by root (add-token below), only readable by the service, which cannot add tokens.
+[[ -f $IT/tokens ]] || install -m 0640 -o root -g relay-it /dev/null "$IT/tokens"
+chown root:relay-it "$IT/tokens"; chmod 0640 "$IT/tokens"
 
 log "2. operator test tokens (created once; the clear token goes only to a root-only file)"
 for client in it-operator it-ownership-probe; do
   if [[ -f "$SECRETS/$client.token" ]]; then echo "$client: token exists (kept)"; continue; fi
-  (umask 077; runuser -u relay-it -- "$PY" -m metricer_relay --config "$IT/relay.it.toml" add-token "$client" 2> "$SECRETS/$client.out" >/dev/null)
+  (umask 077; "$PY" -m metricer_relay --config "$IT/relay.it.toml" add-token "$client" 2> "$SECRETS/$client.out" >/dev/null) \
+    || { rm -f "$SECRETS/$client.out"; die "add-token failed for $client"; }
   tail -1 "$SECRETS/$client.out" > "$SECRETS/$client.token"; rm -f "$SECRETS/$client.out"; chmod 0600 "$SECRETS/$client.token"
   echo "$client: token created -> $SECRETS/$client.token (root only)"
 done
