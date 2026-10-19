@@ -20,6 +20,8 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/codex.tgz \
  && install -m 0755 /tmp/codex/codex-x86_64-unknown-linux-musl /usr/local/bin/codex
 
 FROM ${BASE} AS codex
+# Kept by the host's nightly `docker image prune` (its filter excludes this label); inherited by `fake`.
+LABEL metricer-relay.worker-image="1"
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=fetch /usr/local/bin/codex /usr/local/bin/codex

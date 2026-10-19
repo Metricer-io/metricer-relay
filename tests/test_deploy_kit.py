@@ -141,3 +141,10 @@ echo rendered-ok'''
     (tmp_path / "bad").write_text("RUN_UID=<uid of relay>\n")
     r = subprocess.run(["/bin/bash", "-c", f"grep -v '^#' {tmp_path}/bad | grep -q '<'"])
     assert r.returncode == 0
+
+
+def test_worker_images_carry_the_prune_exclusion_label():
+    text = (KIT / "Dockerfile.worker").read_text()
+    codex_stage = text.split("AS codex", 1)[1].split("FROM ", 1)[0]
+    assert 'LABEL metricer-relay.worker-image="1"' in codex_stage
+    assert "FROM codex AS fake" in text  # fake inherits the label
