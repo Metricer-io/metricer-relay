@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+# Local runtime state, real config and token hashes stay out of git.
+data/
+relay.toml
+tokens.txt
+*.sqlite3*
+
+# Real business context and its draft runtime state stay out of git.
+contexts/russell-*/
+data-russell-draft/
+relay.russell-draft.toml
+relay.russell.toml
+data-russell/

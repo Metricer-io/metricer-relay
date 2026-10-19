@@ -1,0 +1,346 @@
+"""TaskService: submit -> inspect -> start -> status/result/cancel.
+
+No step triggers the next one. A task gets at most one job; nothing is retried.
+Every operation names its caller, and a task or job is visible only to the caller
+that submitted the task; others get the same answer as for an unknown id.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import json
+import os
+import re
+import shutil
+import time
+from pathlib import Path
+
+from . import snapshot as snap_mod
+from .config import RelayConfig
+from .output import CONTRACT_ID, ContractViolation, validate_output
+from .registry import ContextRejected, RegistryError, load_registry
+from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
+from .workers import container as container_mod
+from .workers import event_parser, sandboxed_command
+from .workers.process import run_process
+
+IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+NOT_FOUND_TASK = "unknown task_id for this caller (tasks are visible only to their owner)"
+NOT_FOUND_JOB = "unknown job_id for this caller (jobs are visible only to their owner)"
+
+
+class RelayError(ValueError):
+    """Expected, caller-facing failure. The message is safe to return."""
+
+
+class TaskService:
+    def __init__(self, cfg: RelayConfig):
+        self.cfg = cfg
+        cfg.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        # One relay process per data directory, so restart recovery cannot mark
+        # another live process's job as interrupted.
+        self._lock_fd = os.open(cfg.data_dir / "relay.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(self._lock_fd)
+            raise RelayError("another relay process is using this data directory") from None
+        self.store = Store(cfg.db_path)
+        self.interrupted_on_start = self.store.mark_interrupted()
+        self._cancel: dict[str, asyncio.Event] = {}
+        self._runs: dict[str, asyncio.Task] = {}
+        self._start_lock = asyncio.Lock()
+
+    # --- paths -------------------------------------------------------------
+    def workspace(self, task_id: str) -> Path:
+        return self.cfg.data_dir / "tasks" / task_id
+
+    def _rel(self, p: Path) -> str:
+        return str(p.relative_to(self.cfg.data_dir))
+
+    # --- submit ------------------------------------------------------------
+    def submit_task(self, *, relay_opt_in: bool, role_id: str, worker: str, objective: str,
+                    context_ids: list[str], output_contract: str, idempotency_key: str, caller: str) -> dict:
+        if relay_opt_in is not True:
+            raise RelayError("relay_opt_in must be true: Relay runs only for tasks explicitly opted in")
+        if role_id != "russell":
+            raise RelayError("only role_id='russell' is supported in this version")
+        if worker not in ("codex", "claude"):
+            raise RelayError("worker must be 'codex' or 'claude'")
+        if worker == "claude" and self.cfg.claude_backend == "off":
+            raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
+        if output_contract != CONTRACT_ID:
+            raise RelayError(f"output_contract must be {CONTRACT_ID!r}")
+        objective = objective.strip()
+        if not objective or len(objective) > self.cfg.limits.max_objective_chars:
+            raise RelayError(f"objective must be 1-{self.cfg.limits.max_objective_chars} characters")
+        if not IDEMPOTENCY_RE.match(idempotency_key):
+            raise RelayError("idempotency_key must be 8-128 characters of letters, digits, '.', '_', ':' or '-'")
+        if not context_ids or len(context_ids) > 20 or len(set(context_ids)) != len(context_ids):
+            raise RelayError("context_ids must be 1-20 distinct ids")
+        try:
+            reg = load_registry(self.cfg.context_root)
+            for cid in context_ids:
+                reg.get(cid, role_id)
+        except (RegistryError, ContextRejected) as e:
+            raise RelayError(str(e)) from None
+        fields = {"role_id": role_id, "worker": worker, "objective": objective,
+                  "context_ids": list(context_ids), "output_contract": output_contract, "caller": caller}
+        req_hash = snap_mod.sha256(snap_mod.canonical({k: v for k, v in fields.items() if k != "caller"}))
+        try:
+            task, created = self.store.create_task(idempotency_key=idempotency_key, request_hash=req_hash, fields=fields)
+        except StoreError as e:
+            raise RelayError(str(e)) from None
+        return {"task_id": task["id"], "created": created, "state": self._task_state(task["id"]),
+                "next_step": "call inspect_context to review the exact manifest before any run"}
+
+    def _task(self, task_id: str, caller: str) -> dict:
+        t = self.store.get_task(task_id) if isinstance(task_id, str) else None
+        if t is None or not isinstance(caller, str) or t["caller"] != caller:
+            raise RelayError(NOT_FOUND_TASK)
+        return t
+
+    def _task_state(self, task_id: str) -> str:
+        job = self.store.get_job_for_task(task_id)
+        return job["state"] if job else "prepared"
+
+    # --- inspect -----------------------------------------------------------
+    def _snapshot(self, task: dict) -> snap_mod.Snapshot:
+        argv, _, profile = sandboxed_command(self.cfg, self.workspace(task["id"]), task["worker"])
+        return snap_mod.build_snapshot(self.cfg, task, argv, profile)
+
+    def inspect_context(self, task_id: str, caller: str) -> dict:
+        task = self._task(task_id, caller)
+        s = self._snapshot(task)
+        self.store.save_manifest(task_id, s.manifest_hash, s.manifest, s.blocked)
+        return {"manifest_hash": s.manifest_hash, "ready": not s.blocked, "manifest": s.manifest}
+
+    # --- start -------------------------------------------------------------
+    def live_orphans(self) -> list[dict]:
+        """Workers recorded before a restart whose process group still exists. Dead ones are cleared.
+        In linux-container mode any running worker container not owned by this process also counts."""
+        live = []
+        if self.cfg.isolation == "linux-container":
+            running = container_mod.running_containers(self.cfg)
+            if running is None:
+                live.append({"job_id": "unknown", "pid": "container helper did not answer"})
+            for tid in running or []:
+                job = self.store.get_job_for_task(tid)
+                if not (job and job["id"] in self._cancel):
+                    live.append({"job_id": job["id"] if job else f"(no job for {tid})", "pid": f"container relay-{tid}"})
+        for o in self.store.orphans():
+            if o["pid"] and group_alive(o["pid"]):
+                live.append(o)
+            else:
+                self.store.clear_orphan(o["job_id"])
+        return live
+
+    async def start_job(self, task_id: str, manifest_hash: str, caller: str) -> dict:
+        task = self._task(task_id, caller)
+        async with self._start_lock:
+            orphans = self.live_orphans()
+            if orphans:
+                o = orphans[0]
+                raise RelayError(f"a worker from before the last restart may still be running (job {o['job_id']}, "
+                                 f"process group {o['pid']}); stop it, then start again")
+            saved = self.store.get_manifest(manifest_hash) if isinstance(manifest_hash, str) else None
+            if saved is None or saved["task_id"] != task_id:
+                raise RelayError("manifest_hash was not produced by inspect_context for this task")
+            s = self._snapshot(task)
+            if s.manifest_hash != manifest_hash:
+                raise RelayError("stale manifest: selected context or settings changed since inspection; inspect again")
+            if s.blocked:
+                raise RelayError("manifest is blocked: " + "; ".join(s.manifest["problems"])[:800])
+            ws = self.workspace(task_id)
+            try:
+                job = self.store.claim_job(task_id=task_id, manifest_hash=manifest_hash, caller=caller,
+                                           workspace=self._rel(ws), max_active=self.cfg.limits.max_active_jobs)
+            except SlotBusy as e:
+                raise RelayError(str(e)) from None
+            except StoreError as e:
+                raise RelayError(str(e)) from None
+            try:
+                if ws.exists():
+                    shutil.rmtree(ws)
+                snap_mod.write_workspace(ws, s)
+            except OSError:
+                self.store.finish_job(job["id"], "failed", error="could not prepare the task workspace")
+                raise RelayError("could not prepare the task workspace") from None
+            cancel = asyncio.Event()
+            self._cancel[job["id"]] = cancel
+            self._runs[job["id"]] = asyncio.create_task(self._run(job["id"], task, s, ws, cancel))
+        return {"job_id": job["id"], "task_id": task_id, "state": "starting"}
+
+    async def _run(self, job_id: str, task: dict, s: snap_mod.Snapshot, ws: Path, cancel: asyncio.Event) -> None:
+        lim = self.cfg.limits
+        argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"])
+        parser = event_parser(task["worker"], lim.max_event_line_bytes)
+        events_path = ws / "out" / "events.jsonl"
+
+        def started(pid: int) -> None:
+            self.store.update_job(job_id, state="running", pid=pid, started_at=time.time())
+
+        try:
+            r = await run_process(argv, stdin=s.prompt.encode("utf-8"), cwd=ws, env=env, timeout_s=lim.timeout_s,
+                                  max_stdout=lim.max_stdout_bytes, max_stderr=lim.max_stderr_bytes, cancel=cancel,
+                                  grace_s=lim.cancel_grace_s, stdout_sink=events_path, on_stdout=parser.feed,
+                                  on_started=started)
+            (ws / "out" / "stderr_tail.txt").write_bytes(r.stderr_tail)
+            parser.finish()  # parsed from the whole stream, not just the stored prefix
+            oc = parser.outcome()
+            usage = {"source": oc.usage_source, **oc.usage} if oc.usage else "unknown"
+            notes = list(oc.notes)
+            if r.stdout_truncated:
+                notes.append(f"stored event log truncated at {lim.max_stdout_bytes} bytes; all events were still checked")
+            base = {"exit_code": r.exit_code, "usage": usage}
+            arts = self._artifacts(ws)
+            if r.launch_error:
+                self.store.finish_job(job_id, "failed", error=r.launch_error, result={"artifacts": arts, "notes": notes})
+                return
+            if r.cancelled:
+                self.store.finish_job(job_id, "cancelled", error="cancelled by caller; partial output preserved",
+                                      result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if r.timed_out:
+                self.store.finish_job(job_id, "timed_out", error=f"no result within {lim.timeout_s:.0f}s; worker killed, not retried",
+                                      result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if r.exit_code != 0 or oc.failure:
+                reason = oc.failure or f"worker exited with code {r.exit_code}"
+                self.store.finish_job(job_id, "failed", error=reason[:500], result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if oc.tool_items:
+                self.store.finish_job(job_id, "output_invalid",
+                                      error=f"worker used tools, which this task does not allow: {oc.tool_items}",
+                                      result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if not oc.complete:
+                self.store.finish_job(job_id, "output_invalid", error=oc.incomplete_reason,
+                                      result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if not oc.finished:
+                self.store.finish_job(job_id, "output_invalid", error=oc.unfinished_reason,
+                                      result={"artifacts": arts, "notes": notes}, **base)
+                return
+            if oc.final_output is not None:  # this worker returns its answer in the event stream
+                (ws / "out" / "last_message.json").write_bytes(oc.final_output[: lim.max_output_bytes + 1])
+            raw = _read_bounded(ws / "out" / "last_message.json", lim.max_output_bytes + 1)
+            allowed = [c["id"] for c in s.manifest["contexts"]
+                       if "rejected" not in c and c["type"] != "draft" and c["approval"] != "unreviewed"]
+            try:
+                out = validate_output(raw, allowed, lim.max_output_bytes)
+            except ContractViolation as e:
+                self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
+                return
+            strategy_path = ws / "out" / "strategy.json"
+            strategy_path.write_text(out.model_dump_json(indent=2), encoding="utf-8")
+            self.store.finish_job(job_id, "succeeded", result={"artifacts": self._artifacts(ws), "notes": notes,
+                                                               "thread_id": oc.run_id, "model": oc.model, "summary": _summary(out, lim.max_summary_chars)},
+                                  **base)
+        except Exception as e:  # never leave a job silently "running"
+            self.store.finish_job(job_id, "failed", error=f"relay error: {type(e).__name__}")
+        finally:
+            if self.cfg.isolation == "linux-container":
+                # Killing the local sudo/helper process does not always stop the container.
+                await asyncio.to_thread(container_mod.kill_task_container, self.cfg, task["id"])
+            self._cancel.pop(job_id, None)
+
+    def _artifacts(self, ws: Path) -> list[dict]:
+        out = []
+        for name in ("manifest.json", "prompt.md", "out/events.jsonl", "out/stderr_tail.txt",
+                     "out/last_message.json", "out/strategy.json"):
+            p = ws / name
+            if p.is_file():
+                out.append({"path": self._rel(p), "bytes": p.stat().st_size})
+        return out
+
+    # --- status / result / cancel -------------------------------------------
+    def _job(self, job_id: str, caller: str) -> dict:
+        j = self.store.get_job(job_id) if isinstance(job_id, str) else None
+        t = self.store.get_task(j["task_id"]) if j else None
+        if j is None or t is None or not isinstance(caller, str) or t["caller"] != caller:
+            raise RelayError(NOT_FOUND_JOB)
+        return j
+
+    def get_status(self, job_id: str, caller: str) -> dict:
+        j = self._job(job_id, caller)
+        elapsed = None
+        if j["started_at"]:
+            elapsed = round((j["finished_at"] or time.time()) - j["started_at"], 1)
+        return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"],
+                "exit_code": j["exit_code"], "elapsed_s": elapsed, "timeout_s": self.cfg.limits.timeout_s,
+                "usage": j["usage"] if j["usage"] is not None else ("unknown" if j["state"] not in ACTIVE_STATES else None)}
+
+    def get_result(self, job_id: str, caller: str) -> dict:
+        j = self._job(job_id, caller)
+        if j["state"] in ACTIVE_STATES:
+            raise RelayError(f"job is still {j['state']}; call get_status")
+        res = j["result"] or {}
+        return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"],
+                "summary": res.get("summary"), "artifacts": res.get("artifacts", []), "notes": res.get("notes", []),
+                "usage": j["usage"] if j["usage"] is not None else "unknown",
+                "review_status": "draft, pending Russell/Jame review" if j["state"] == "succeeded" else None}
+
+    async def cancel_job(self, job_id: str, caller: str) -> dict:
+        j = self._job(job_id, caller)
+        if j["state"] not in ACTIVE_STATES:
+            return {"job_id": job_id, "state": j["state"], "cancelled": False, "reason": "job is not active"}
+        ev = self._cancel.get(job_id)
+        if ev is None:
+            raise RelayError("job is not owned by this relay process")
+        self.store.update_job(job_id, state="cancelling")
+        ev.set()
+        run = self._runs.get(job_id)
+        if run:
+            await asyncio.wait({run}, timeout=self.cfg.limits.cancel_grace_s + 5)
+        return {"job_id": job_id, "state": self._job(job_id, caller)["state"], "cancelled": True}
+
+    async def wait(self, job_id: str, caller: str, timeout: float = 30) -> dict:
+        """Test/CLI helper: wait for a job started by this process."""
+        run = self._runs.get(job_id)
+        if run:
+            await asyncio.wait({run}, timeout=timeout)
+        return self.get_status(job_id, caller)
+
+    async def aclose(self) -> None:
+        for jid, ev in list(self._cancel.items()):
+            ev.set()
+        if self._runs:
+            await asyncio.wait(set(self._runs.values()), timeout=self.cfg.limits.cancel_grace_s + 5)
+        self.close()
+
+    def close(self) -> None:
+        if self._lock_fd is not None:
+            fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
+            os.close(self._lock_fd)
+            self._lock_fd = None
+
+
+def _read_bounded(p: Path, n: int) -> bytes:
+    try:
+        with p.open("rb") as f:
+            return f.read(n)
+    except FileNotFoundError:
+        return b""
+
+
+def _summary(out, max_chars: int) -> dict:
+    s = {
+        "objective": out.objective,
+        "page_flow": out.page_flow,
+        "section_count": len(out.sections),
+        "missing_inputs": out.missing_inputs,
+        "assumption_count": len(out.assumptions),
+        "approved_source_references": out.approved_source_references,
+        "handoff_summary": out.handoff_summary,
+        "review_notice": out.review_notice,
+    }
+    while len(json.dumps(s)) > max_chars and (s["missing_inputs"] or s["page_flow"]):
+        key = "missing_inputs" if len(s["missing_inputs"]) >= len(s["page_flow"]) else "page_flow"
+        s[key] = s[key][:-1]
+        s["truncated"] = True
+    if len(json.dumps(s)) > max_chars:
+        s["handoff_summary"] = s["handoff_summary"][: max(200, max_chars // 4)]
+        s["truncated"] = True
+    return s

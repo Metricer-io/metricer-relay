@@ -1,0 +1,12 @@
+CAUGHT  no sandbox wrap: 4 failed, 84 passed in 8.32s
+CAUGHT  no approval gating: 1 failed, 87 passed in 8.37s
+CAUGHT  no package status gate: 1 failed, 87 passed in 8.19s
+CAUGHT  parse stored prefix only: 31 failed, 57 passed in 8.37s
+CAUGHT  no completion check: 5 failed, 83 passed in 8.24s
+CAUGHT  no completeness check: 3 failed, 85 passed in 8.22s
+CAUGHT  tool denylist only: 1 failed, 87 passed in 8.26s
+CAUGHT  no task owner check: 4 failed, 84 passed in 6.63s
+CAUGHT  no job owner check: 3 failed, 85 passed in 6.66s
+CAUGHT  global idempotency: 3 failed, 85 passed in 8.27s
+CAUGHT  no orphan block: 1 failed, 87 passed in 8.34s
+CAUGHT  no unix-socket deny: 1 failed, 87 passed in 8.30s

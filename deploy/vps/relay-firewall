@@ -1,0 +1,57 @@
+#!/bin/bash
+# relay-firewall: network rules for the relay-worker Docker network (bridge br-relay).
+# Installed as /usr/local/sbin/relay-firewall (root:root 0755); applied by relay-firewall.service.
+# Only traffic entering from br-relay is matched; nothing else on the host is affected.
+#   - forwarded traffic: established replies; drop private, loopback, link-local (cloud
+#     metadata), multicast and the host's own /24; then allow TCP 443 only; drop the rest
+#   - traffic to the host itself (INPUT): dropped, so Traefik, the GHL MCP (127.0.0.1:3410
+#     and 172.16.1.0/24), Hermes and sshd are unreachable from workers
+#   - DNS: Docker's embedded resolver forwards container lookups to the host's upstream
+#     servers from inside the container's network, so UDP/TCP 53 to exactly those servers
+#     (listed in /etc/metricer-relay/firewall.conf by install.sh) is allowed first
+#   - IPv6: the network has no IPv6; ip6tables drops br-relay anyway
+set -euo pipefail
+BR=br-relay
+HOST_NET=31.97.70.0/24
+DENY="0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4 240.0.0.0/4 $HOST_NET"
+
+DNS_SERVERS=""
+if [[ -f /etc/metricer-relay/firewall.conf ]]; then
+  line=$(grep -E '^DNS_SERVERS=' /etc/metricer-relay/firewall.conf || true)
+  DNS_SERVERS=${line#DNS_SERVERS=}
+fi
+for ip in $DNS_SERVERS; do
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || { echo "relay-firewall: bad DNS server $ip" >&2; exit 2; }
+done
+
+apply() {
+  iptables -N RELAY-WORKER 2>/dev/null || iptables -F RELAY-WORKER
+  iptables -A RELAY-WORKER -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
+  for ip in $DNS_SERVERS; do
+    iptables -A RELAY-WORKER -d "$ip" -p udp --dport 53 -j RETURN
+    iptables -A RELAY-WORKER -d "$ip" -p tcp --dport 53 -j RETURN
+  done
+  for net in $DENY; do iptables -A RELAY-WORKER -d "$net" -j DROP; done
+  iptables -A RELAY-WORKER -p tcp --dport 443 -j RETURN
+  iptables -A RELAY-WORKER -j DROP
+  iptables -C DOCKER-USER -i "$BR" -j RELAY-WORKER 2>/dev/null || iptables -I DOCKER-USER 1 -i "$BR" -j RELAY-WORKER
+  iptables -C INPUT -i "$BR" -j DROP 2>/dev/null || iptables -I INPUT 1 -i "$BR" -j DROP
+  for chain in INPUT FORWARD; do
+    ip6tables -C "$chain" -i "$BR" -j DROP 2>/dev/null || ip6tables -I "$chain" 1 -i "$BR" -j DROP
+  done
+}
+
+remove() {
+  iptables -D DOCKER-USER -i "$BR" -j RELAY-WORKER 2>/dev/null || true
+  iptables -D INPUT -i "$BR" -j DROP 2>/dev/null || true
+  for chain in INPUT FORWARD; do ip6tables -D "$chain" -i "$BR" -j DROP 2>/dev/null || true; done
+  iptables -F RELAY-WORKER 2>/dev/null || true
+  iptables -X RELAY-WORKER 2>/dev/null || true
+}
+
+case "${1:-}" in
+  apply) apply ;;
+  remove) remove ;;
+  show) iptables -S RELAY-WORKER; iptables -S DOCKER-USER; iptables -S INPUT | grep -- "-i $BR" || true ;;
+  *) echo "usage: relay-firewall apply|remove|show" >&2; exit 2 ;;
+esac

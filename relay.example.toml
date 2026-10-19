@@ -1,0 +1,30 @@
+# Metricer Relay configuration template. Copy to relay.toml (git-ignored) and fill in.
+# Relative paths are resolved from this file's directory.
+
+[relay]
+data_dir = "data"                       # SQLite state, per-task workspaces and artifacts
+context_root = "contexts/synthetic"     # approved context root holding registry.toml
+                                        # replace with "<path to approved Russell context package>" for the real test
+worker = "fake"                         # "fake" (no provider calls) or "codex"
+fake_mode = "success"                   # fake only: success|fail|malformed|contract_violation|hang|exit0_no_output|flood|env_probe|tool_use
+
+[codex]
+bin = "<absolute path to the codex executable>"   # e.g. the CLI bundled with the ChatGPT app
+# model = "<model id>"                  # optional; omitted = Codex default
+home = "~/.metricer-relay/codex-home"  # REQUIRED for worker = "codex": a dedicated CODEX_HOME, never ~/.codex.
+                                        # It is the only home folder the sandboxed worker can reach. Log in once yourself:
+                                        #   mkdir -p ~/.metricer-relay/codex-home && CODEX_HOME=~/.metricer-relay/codex-home codex login
+
+[claude]
+backend = "off"                         # off | fake | claude. Tasks with worker = "claude" are refused while off.
+# bin = "~/.local/bin/claude"           # Claude Code CLI (checked with 2.1.303)
+# config_dir = "~/.metricer-relay/claude-config"  # REQUIRED for backend = "claude": a dedicated CLAUDE_CONFIG_DIR,
+#                                       # never ~/.claude. Log in once yourself:
+#                                       #   CLAUDE_CONFIG_DIR=~/.metricer-relay/claude-config claude auth login
+# model = "<model id or alias>"         # optional; omitted = the CLI's default (claude-opus-5-5 on 2.1.303)
+max_budget_usd = 1.0                    # passed as --max-budget-usd
+
+[http]
+host = "127.0.0.1"                      # loopback only; other addresses are refused
+port = 8765
+token_file = "tokens.txt"               # hashed bearer tokens; create with: metricer-relay add-token <client-id>

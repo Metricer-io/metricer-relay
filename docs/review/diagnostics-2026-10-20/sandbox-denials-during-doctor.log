@@ -1,0 +1,16 @@
+Filtering the log data using "composedMessage CONTAINS "deny(""
+Timestamp               Ty Process[PID:TID]
+2026-10-20 01:53:24.040 E  kernel[0:49277] (Sandbox) 1 duplicate report for Sandbox: plutil(18945) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:24.040 E  kernel[0:49277] (Sandbox) Sandbox: bash(18958) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:24.056 E  kernel[0:4927c] (Sandbox) Sandbox: codex(18958) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:24.057 E  kernel[0:4927c] (Sandbox) Sandbox: codex(18958) deny(1) file-read-data /Users/jamepreneur/.CFUserTextEncoding
+2026-10-20 01:53:24.060 E  kernel[0:4927d] (Sandbox) 1 duplicate report for Sandbox: codex(18958) deny(1) file-read-data /Users/jamepreneur/.CFUserTextEncoding
+2026-10-20 01:53:24.060 E  kernel[0:4927d] (Sandbox) Sandbox: codex(18958) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:24.079 E  kernel[0:49288] (Sandbox) Sandbox: codex(18958) deny(1) file-read-data /private/var/folders/ph/fpdnqhnn5gq2208j958vhl280000gn/C/mds/mds.lock
+2026-10-20 01:53:24.267 E  kernel[0:492a4] (Sandbox) 9 duplicate reports for Sandbox: codex(18958) deny(1) file-read-data /private/var/folders/ph/fpdnqhnn5gq2208j958vhl280000gn/C/mds/mds.lock
+2026-10-20 01:53:24.267 E  kernel[0:492a4] (Sandbox) Sandbox: plutil(18970) deny(1) file-read-data /Applications/ChatGPT.app/Contents/Info.plist
+2026-10-20 01:53:24.269 E  kernel[0:492a4] (Sandbox) Sandbox: plutil(18970) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:25.452 E  kernel[0:48f37] (Sandbox) 1 duplicate report for Sandbox: plutil(18970) deny(1) file-read-data /Library/Preferences/Logging/com.apple.diagnosticd.filter.plist
+2026-10-20 01:53:25.452 E  kernel[0:48f37] (Sandbox) Sandbox: com.apple.WebKit.WebContent(1268) deny(1) mach-lookup com.apple.diagnosticd
+2026-10-20 01:53:25.467 E  kernel[0:48db1] (Sandbox) Sandbox: com.apple.WebKit.WebContent.Deve(1272) deny(1) mach-lookup com.apple.diagnosticd
+2026-10-20 01:53:25.705 E  kernel[0:492ec] (Sandbox) Sandbox: mdworker_shared(18981) deny(1) file-read-data /Library/Video/Professional Video Workflow Plug-Ins [pre-plugin fstype:apfs fsflag:4909080 flags:240000005E diag:0 isXCode:0 uti:public.mpeg-4 plugin:/Library/Spotlight/CoreMedia.mdimporter #:1 recent:0 0 0 - find suspect file using: sudo mdutil -t 78045747]

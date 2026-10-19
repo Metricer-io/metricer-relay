@@ -1,0 +1,21 @@
+# /etc/metricer-relay/worker.conf (root:root 0644). Read by relay-worker-run; never sourced.
+# Fill the two IMAGE_*_ID values from `docker image inspect --format '{{.Id}}' <tag>` after building.
+DOCKER=/usr/bin/docker
+DATA_DIR=/srv/metricer-relay/data
+CRED_DIR=/srv/metricer-relay/credentials/codex-home
+# rw: ChatGPT device login (chosen 20 Oct 2026; token refresh rewrites auth.json). ro: API-key login.
+CRED_MODE=rw
+IMAGE_CODEX=metricer-relay-worker:codex-0.162.0-alpha.17.2
+IMAGE_CODEX_ID=sha256:<fill after build>
+IMAGE_FAKE=metricer-relay-worker:fake
+IMAGE_FAKE_ID=sha256:<fill after build>
+NETWORK=relay-worker
+RUN_UID=<uid of relay>
+RUN_GID=<gid of relay>
+MEMORY=1536m
+CPUS=1.0
+PIDS=256
+# Readiness probes from inside a worker container: these must be unreachable ...
+BLOCKED_TARGETS=31.97.70.212:443,31.97.70.212:22,127.0.0.1:3410,172.16.1.1:3410,172.18.0.1:4860,169.254.169.254:80,1.1.1.1:80
+# ... and this must be reachable (TCP 443; TLS itself is verified by codex doctor).
+ALLOWED_TARGET=chatgpt.com:443

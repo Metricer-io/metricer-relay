@@ -1,0 +1,34 @@
+# syntax=docker/dockerfile:1
+# Metricer Relay worker images. Build on the VPS (x86_64) from the repo root:
+#   docker build -f deploy/vps/Dockerfile.worker --target codex -t metricer-relay-worker:codex-0.162.0-alpha.17.2 .
+#   docker build -f deploy/vps/Dockerfile.worker --target fake  -t metricer-relay-worker:fake .
+# Everything is pinned: the base image by digest, Codex by version and SHA-256.
+# TLS: the image's own ca-certificates bundle is used; nothing from the host is mounted.
+
+ARG BASE=debian:trixie-slim@sha256:a29215f6a35e51e22adffa17f89e9d2ef06214e64a2bad10d765c46aea49f11f
+
+FROM ${BASE} AS fetch
+ARG CODEX_VERSION=0.162.0-alpha.17.2
+# GitHub release asset digest for codex-x86_64-unknown-linux-musl.tar.gz (rust-v0.162.0-alpha.17.2)
+ARG CODEX_SHA256=e537d5467761567f355f515187a6258c0e4c9d4039fbd23b7cff8c4048f2cdd1
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+ && rm -rf /var/lib/apt/lists/*
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/codex.tgz \
+      "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${CODEX_SHA256}  /tmp/codex.tgz" | sha256sum -c - \
+ && mkdir /tmp/codex && tar -xzf /tmp/codex.tgz -C /tmp/codex \
+ && install -m 0755 /tmp/codex/codex-x86_64-unknown-linux-musl /usr/local/bin/codex
+
+FROM ${BASE} AS codex
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=fetch /usr/local/bin/codex /usr/local/bin/codex
+USER 65534:65534
+
+# Plumbing-test image: same base, a Python stand-in instead of Codex. Never calls a provider.
+FROM codex AS fake
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY src/metricer_relay/workers/fake_codex.py /opt/relay-fake/fake_codex.py
+USER 65534:65534

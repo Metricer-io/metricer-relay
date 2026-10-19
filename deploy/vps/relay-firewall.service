@@ -1,0 +1,13 @@
+[Unit]
+Description=Metricer Relay worker network firewall (br-relay only)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/relay-firewall apply
+ExecStop=/usr/local/sbin/relay-firewall remove
+
+[Install]
+WantedBy=multi-user.target

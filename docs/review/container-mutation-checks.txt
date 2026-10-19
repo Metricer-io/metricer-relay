@@ -1,0 +1,10 @@
+CAUGHT  helper: no --read-only: 1 failed, 108 passed in 12.54s
+CAUGHT  helper: no cap-drop: 1 failed, 108 passed in 12.81s
+CAUGHT  helper: ro creds mount whole dir rw: 1 failed, 108 passed in 12.43s
+CAUGHT  helper: any codex argv0: 1 failed, 108 passed in 12.85s
+CAUGHT  helper: image pin not verified: 1 failed, 108 passed in 12.37s
+CAUGHT  helper: task dir ownership unchecked: 1 failed, 108 passed in 12.83s
+CAUGHT  helper: env override honoured under sudo: 1 failed, 108 passed in 12.93s
+CAUGHT  relay: no container kill: 2 failed, 107 passed in 12.59s
+CAUGHT  relay: containers not counted as orphans: 1 failed, 108 passed in 12.46s
+CAUGHT  relay: host path in container argv: 1 failed, 108 passed in 12.28s

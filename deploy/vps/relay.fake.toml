@@ -1,0 +1,23 @@
+# Metricer Relay on the Hostinger VPS (checkpoint 2: fake worker, no provider). Installed as /srv/metricer-relay/relay.fake.toml
+# (root:relay 0640). Relay runs as the `relay` user; workers run in containers via the helper.
+
+[relay]
+data_dir = "/srv/metricer-relay/data"
+context_root = "/opt/metricer-relay/app/contexts/synthetic"   # synthetic fixture only; no real context on the VPS
+worker = "fake"
+fake_mode = "success"
+
+[isolation]
+mode = "linux-container"
+helper = "/usr/local/sbin/relay-worker-run"
+sudo = "/usr/bin/sudo"
+helper_conf = "/etc/metricer-relay/worker.conf"
+
+[codex]
+# model omitted = the CLI's default. Credentials are not configured here: the helper mounts
+# the dedicated device login (/srv/metricer-relay/credentials/codex-home) as /codex-home.
+
+[claude]
+backend = "off"
+
+# No [http] section: no listener on the VPS. Relay is driven over SSH.

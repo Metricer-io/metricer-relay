@@ -1,0 +1,3 @@
+/private/var/folders/ph/fpdnqhnn5gq2208j958vhl280000gn/C/mds/mds.lock size=0 mtime=Apr  1 20:14:43 2025 birth=Apr  1 20:14:43 2025
+/private/var/folders/ph/fpdnqhnn5gq2208j958vhl280000gn/C/mds/mdsDirectory.db size=48908 mtime=Oct 20 01:52:55 2026 birth=Oct 20 01:52:55 2026
+/private/var/folders/ph/fpdnqhnn5gq2208j958vhl280000gn/C/mds/mdsObject.db_ size=0 mtime=Oct 20 01:53:13 2026 birth=Oct 20 01:53:13 2026

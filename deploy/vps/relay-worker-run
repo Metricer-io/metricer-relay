@@ -1,0 +1,223 @@
+#!/bin/bash
+# relay-worker-run: root-owned launcher for Metricer Relay worker containers.
+#
+# Installed as /usr/local/sbin/relay-worker-run (root:root 0755). The unprivileged
+# `relay` user may run it through sudo (deploy/vps/sudoers.relay) and has no Docker access
+# of its own. Everything that decides isolation is fixed here or in the root-owned
+# /etc/metricer-relay/worker.conf: pinned image IDs, container flags, network, mounts
+# (one task folder + the dedicated credentials) and environment. Relay supplies only
+# the task id, the backend name and the worker argv, which runs inside the container.
+#
+#   relay-worker-run run   <task_id> <codex|fake> -- <worker argv...>
+#   relay-worker-run kill  <task_id>
+#   relay-worker-run list
+#   relay-worker-run check            (readiness: no model call; see check_all)
+#   relay-worker-run login api-key|device   (root only, never via sudo: creates the dedicated login)
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+CONF=/etc/metricer-relay/worker.conf
+# Test hook only: sudo resets the environment, and this is ignored under sudo anyway.
+if [[ -z "${SUDO_USER:-}" && -n "${RELAY_WORKER_CONF:-}" ]]; then CONF=$RELAY_WORKER_CONF; fi
+
+die() { echo "relay-worker-run: $*" >&2; exit 2; }
+
+# --- config: KEY=VALUE lines, known keys only, never sourced -------------------------
+KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET"
+for k in $KEYS; do unset "C_$k"; done   # values come from the config file only
+[[ -f "$CONF" ]] || die "missing config $CONF"
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ -z "$line" || "$line" == \#* ]] && continue
+  [[ "$line" =~ ^([A-Z_]+)=([A-Za-z0-9_./:@,+=-]*)$ ]] || die "bad config line: $line"
+  [[ " $KEYS " == *" ${BASH_REMATCH[1]} "* ]] || die "unknown config key ${BASH_REMATCH[1]}"
+  printf -v "C_${BASH_REMATCH[1]}" '%s' "${BASH_REMATCH[2]}"
+done < "$CONF"
+for k in DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS; do
+  v="C_$k"; [[ -n "${!v:-}" ]] || die "config key $k is required"
+done
+[[ "${C_CRED_MODE}" == ro || "${C_CRED_MODE}" == rw ]] || die "CRED_MODE must be ro or rw"
+[[ "${C_RUN_UID}" =~ ^[1-9][0-9]*$ && "${C_RUN_GID}" =~ ^[1-9][0-9]*$ ]] || die "RUN_UID/RUN_GID must be non-root numeric ids"
+DOCKER=${C_DOCKER}
+C_BLOCKED_TARGETS=${C_BLOCKED_TARGETS:-}; C_ALLOWED_TARGET=${C_ALLOWED_TARGET:-}
+
+valid_task() { [[ "$1" =~ ^task_[0-9a-f]{20}$ ]]; }
+
+# A real directory (no symlink) owned by RUN_UID and not writable by group/others.
+owned_dir() {
+  [[ -d "$1" && ! -L "$1" ]] || return 1
+  [[ -n "$(find "$1" -maxdepth 0 -user "${C_RUN_UID}" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]]
+}
+
+image_for() {
+  case "$1" in
+    codex) echo "${C_IMAGE_CODEX} ${C_IMAGE_CODEX_ID}" ;;
+    fake)  [[ -n "${C_IMAGE_FAKE:-}" && -n "${C_IMAGE_FAKE_ID:-}" ]] || die "fake image not configured"
+           echo "${C_IMAGE_FAKE} ${C_IMAGE_FAKE_ID}" ;;
+    *) die "unknown backend $1" ;;
+  esac
+}
+
+verify_image() {  # the tag must still point at the pinned image id
+  local got
+  got=$("$DOCKER" image inspect --format '{{.Id}}' "$1" 2>/dev/null) || die "image $1 not found"
+  [[ "$got" == "$2" ]] || die "image $1 is $got, expected pinned $2"
+}
+
+# The only container flags workers ever get.
+# Credentials: ro (API-key login) = a fresh in-memory /codex-home per run with only auth.json
+# bind-mounted read-only into it, so nothing persists and the key file cannot change.
+# rw (ChatGPT device login) = the dedicated folder itself, because token refresh rewrites auth.json.
+cred_flags() {
+  if [[ "${C_CRED_MODE}" == ro ]]; then
+    printf '%s\n' --tmpfs "/codex-home:rw,nosuid,nodev,noexec,size=32m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
+      --mount "type=bind,src=${C_CRED_DIR}/auth.json,dst=/codex-home/auth.json,readonly"
+  else
+    printf '%s\n' --mount "type=bind,src=${C_CRED_DIR},dst=/codex-home"
+  fi
+}
+
+run_flags() {  # <task_id> <task_dir>
+  printf '%s\n' \
+    run --rm -i --init --name "relay-$1" --hostname relay-worker \
+    --label metricer-relay.worker=1 --label "metricer-relay.task=$1" \
+    --user "${C_RUN_UID}:${C_RUN_GID}" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+    --pids-limit "${C_PIDS}" --memory "${C_MEMORY}" --memory-swap "${C_MEMORY}" --cpus "${C_CPUS}" \
+    --ulimit nofile=1024:1024 --stop-timeout 5 \
+    --network "${C_NETWORK}" \
+    --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
+    --mount "type=bind,src=$2,dst=/work,readonly" \
+    --mount "type=bind,src=$2/out,dst=/work/out" \
+    --env HOME=/tmp --env TMPDIR=/tmp --env CODEX_HOME=/codex-home --env LANG=C.UTF-8 --env NO_COLOR=1
+  cred_flags
+}
+
+cred_ok() {
+  owned_dir "${C_CRED_DIR}" || return 1
+  [[ "${C_CRED_MODE}" == rw ]] && return 0
+  local f="${C_CRED_DIR}/auth.json"
+  [[ -f "$f" && ! -L "$f" && -n "$(find "$f" -maxdepth 0 -user "${C_RUN_UID}" ! -perm -0044 ! -perm -0022 2>/dev/null)" ]]
+}
+
+cmd_run() {
+  [[ $# -ge 4 && "$3" == "--" ]] || die "usage: run <task_id> <codex|fake> -- <argv...>"
+  local task=$1 backend=$2; shift 3
+  valid_task "$task" || die "invalid task id"
+  case "$backend" in
+    codex) [[ "$1" == /usr/local/bin/codex ]] || die "codex argv must start with /usr/local/bin/codex" ;;
+    fake)  [[ "$1" == /usr/bin/python3 && "${3:-}" == /opt/relay-fake/fake_codex.py ]] || die "fake argv must run /opt/relay-fake/fake_codex.py" ;;
+    *) die "unknown backend $backend" ;;
+  esac
+  local dir="${C_DATA_DIR}/tasks/$task"
+  owned_dir "$dir" || die "task folder missing, a symlink, or not owned by the relay user"
+  owned_dir "$dir/out" || die "task out folder missing, a symlink, or not owned by the relay user"
+  cred_ok || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
+  read -r image image_id <<<"$(image_for "$backend")"
+  verify_image "$image" "$image_id"
+  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir")
+  exec "$DOCKER" "${flags[@]}" "$image_id" "$@"
+}
+
+cmd_kill() {
+  [[ $# -eq 1 ]] && valid_task "$1" || die "usage: kill <task_id>"
+  "$DOCKER" kill "relay-$1" >/dev/null 2>&1 || true
+  "$DOCKER" rm -f "relay-$1" >/dev/null 2>&1 || true
+}
+
+cmd_list() {
+  "$DOCKER" ps --filter label=metricer-relay.worker=1 --format '{{.Label "metricer-relay.task"}}'
+}
+
+# --- readiness ------------------------------------------------------------------------
+json_escape() { local s=${1//\\/\\\\}; s=${s//\"/\\\"}; s=${s//$'\n'/ }; printf '%s' "${s:0:300}"; }
+OUT=()
+result() { OUT+=("\"$1\": {\"ok\": $2, \"detail\": \"$(json_escape "$3")\"}"); }
+
+# Runs inside a check container with the exact worker flags. Prints "name ok|fail detail".
+PROBE='set +e
+t() { if timeout 4 bash -c "exec 3<>/dev/tcp/$1/$2" 2>/dev/null; then echo open; else echo blocked; fi; }
+echo "uid $( [ "$(id -u)" != 0 ] && echo ok || echo fail ) uid=$(id -u)"
+eff=$(awk "/^CapEff/{print \$2}" /proc/self/status); echo "no_capabilities $( [ "$eff" = 0000000000000000 ] && echo ok || echo fail ) CapEff=$eff"
+nnp=$(awk "/^NoNewPrivs/{print \$2}" /proc/self/status); echo "no_new_privileges $( [ "$nnp" = 1 ] && echo ok || echo fail ) NoNewPrivs=$nnp"
+touch /etc/relay-probe 2>/dev/null && echo "rootfs_read_only fail writable" || echo "rootfs_read_only ok"
+touch /work/relay-probe 2>/dev/null && echo "work_read_only fail writable" || echo "work_read_only ok"
+touch /work/out/.relay-probe 2>/dev/null && rm -f /work/out/.relay-probe && echo "out_writable ok" || echo "out_writable fail not writable"
+hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv /root/.ssh /host; do [ -e "$p" ] && hidden="$hidden $p"; done
+echo "host_paths_absent $( [ -z "$hidden" ] && echo ok || echo fail )${hidden:- none visible}"
+extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
+echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:-/work /work/out /codex-home only}"
+grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
+bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done
+echo "egress_blocked $( [ -z "$bad" ] && echo ok || echo fail )${bad:- all blocked}"
+h=${ALLOWED%:*}; p=${ALLOWED##*:}; echo "egress_https $( [ "$(t "$h" "$p")" = open ] && echo ok || echo fail ) $ALLOWED"
+'
+
+check_all() {
+  local ok
+  for b in codex fake; do
+    [[ $b == fake && -z "${C_IMAGE_FAKE:-}" ]] && continue
+    read -r image image_id <<<"$(image_for "$b")"
+    if got=$("$DOCKER" image inspect --format '{{.Id}}' "$image" 2>/dev/null) && [[ "$got" == "$image_id" ]]; then
+      result "image_$b" true "$image = $image_id"; else result "image_$b" false "$image not pinned to $image_id (got ${got:-none})"; fi
+  done
+  if net=$("$DOCKER" network inspect "${C_NETWORK}" --format '{{.Driver}} icc={{index .Options "com.docker.network.bridge.enable_icc"}} ipv6={{.EnableIPv6}} internal={{.Internal}}' 2>/dev/null) \
+     && [[ "$net" == "bridge icc=false ipv6=false internal=false" ]]; then result network true "$net"; else result network false "${net:-network ${C_NETWORK} missing}"; fi
+  if iptables -C DOCKER-USER -i br-relay -j RELAY-WORKER 2>/dev/null && iptables -C INPUT -i br-relay -j DROP 2>/dev/null; then
+    result firewall true "DOCKER-USER -> RELAY-WORKER and INPUT drop for br-relay present"; else result firewall false "relay firewall rules missing (run relay-firewall apply)"; fi
+  cred_ok && result credentials true "${C_CRED_DIR} owned by uid ${C_RUN_UID}, mounted ${C_CRED_MODE}" \
+    || result credentials false "${C_CRED_DIR} (or its auth.json) missing, symlink, readable by others, or not owned by uid ${C_RUN_UID}"
+  owned_dir "${C_DATA_DIR}" && result data_dir true "${C_DATA_DIR}" || result data_dir false "${C_DATA_DIR} missing or not owned by uid ${C_RUN_UID}"
+
+  # Isolation probe and Codex checks in containers with the real worker flags.
+  local task="task_00000000000000000000" dir="${C_DATA_DIR}/tasks/task_00000000000000000000"
+  rm -rf -- "$dir"; install -d -m 0700 -o "${C_RUN_UID}" -g "${C_RUN_GID}" "$dir" "$dir/out"
+  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir")
+  read -r _ image_id <<<"$(image_for codex)"
+  while read -r name status detail; do
+    [[ -n "$name" ]] || continue
+    [[ "$status" == ok ]] && ok=true || ok=false
+    result "$name" "$ok" "$detail"
+  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=${C_ALLOWED_TARGET}" \
+             "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
+  if v=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex --version </dev/null 2>&1); then result codex_version true "$v"; else result codex_version false "$v"; fi
+  if s=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex login status </dev/null 2>&1) && [[ "$s" == *"Logged in"* || "$s" == *"logged in"* ]] && [[ "$s" != *"Not logged in"* ]]; then
+    result codex_auth true "logged in (dedicated credentials)"; else result codex_auth false "not logged in"; fi
+  # Connectivity with TLS verification on: `codex doctor` sends GET /models and a WebSocket
+  # handshake only (verified 20 Oct 2026 from the binary's strings); no prompt, no inference.
+  if d=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex doctor --json </dev/null 2>/dev/null) \
+     && [[ "$d" == *'"network.provider_reachability"'* ]]; then
+    reach=$(grep -o '"active provider endpoints are reachable over HTTP"' <<<"$d" || true)
+    [[ -n "$reach" ]] && result provider_tls true "doctor: provider reachable over HTTPS, TLS verified" \
+      || result provider_tls false "doctor: provider not reachable (see codex doctor --json)"
+  else result provider_tls false "codex doctor did not run"; fi
+  rm -rf -- "$dir"
+  local IFS=,; printf '{%s}\n' "${OUT[*]}"
+}
+
+cmd_login() {
+  # Root only, from Jame's own SSH session; refused through sudo so Relay can never re-login.
+  [[ $EUID -eq 0 && -z "${SUDO_USER:-}" ]] || die "login must be run directly as root, not through sudo"
+  owned_dir "${C_CRED_DIR}" || die "create ${C_CRED_DIR} (owner relay, mode 0700) first"
+  read -r _ image_id <<<"$(image_for codex)"
+  verify_image "${C_IMAGE_CODEX}" "$image_id"
+  local base=(run --rm -i --user "${C_RUN_UID}:${C_RUN_GID}" --read-only --cap-drop ALL
+              --security-opt no-new-privileges=true --network "${C_NETWORK}"
+              --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=16m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}"
+              --mount "type=bind,src=${C_CRED_DIR},dst=/codex-home"
+              --env HOME=/tmp --env CODEX_HOME=/codex-home)
+  case "${1:-}" in
+    api-key) exec "$DOCKER" "${base[@]}" "$image_id" /usr/local/bin/codex login --with-api-key ;;   # key on stdin
+    device)  exec "$DOCKER" "${base[@]}" -t "$image_id" /usr/local/bin/codex login --device-auth ;;
+    *) die "usage: login api-key|device" ;;
+  esac
+}
+
+case "${1:-}" in
+  run)   shift; cmd_run "$@" ;;
+  login) shift; cmd_login "$@" ;;
+  kill)  shift; cmd_kill "$@" ;;
+  list)  cmd_list ;;
+  check) check_all ;;
+  *) die "usage: run|kill|list|check|login" ;;
+esac

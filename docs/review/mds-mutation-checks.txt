@@ -1,0 +1,6 @@
+CAUGHT  no MDS allowance: 1 failed, 90 passed in 8.40s
+CAUGHT  no system MDS read: 1 failed, 90 passed in 8.18s
+CAUGHT  whole user cache dir: 1 failed, 90 passed in 8.17s
+CAUGHT  whole /private/var/db/mds: 1 failed, 90 passed in 8.16s
+CAUGHT  MDS given unix sockets: 1 failed, 90 passed in 8.17s
+CAUGHT  MDS for every worker: 1 failed, 90 passed in 8.33s

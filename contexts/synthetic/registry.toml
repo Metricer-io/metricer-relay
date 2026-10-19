@@ -1,0 +1,49 @@
+# SYNTHETIC developer fixture. Not real Metricer or Russell context.
+# A run with this package tests plumbing only and does not count as the real strategy test.
+# Files not listed here are never read. Update sha256 whenever a file is re-approved:
+#   shasum -a 256 <file>
+
+[package]
+id = "russell-synthetic-fixture"
+version = "2026-10-19.1"
+synthetic = true
+
+[[context]]
+id = "russell.instructions.synthetic"
+path = "russell/instructions.md"
+type = "instruction"
+roles = ["russell"]
+source = "metricer-relay repo fixture"
+version = "1"
+sha256 = "6a81b88b94fcee6f78c83a1476f3354e4b3c079397927be36c8e07029407b5a3"
+approval = "synthetic"
+
+[[context]]
+id = "facts.product-audience.synthetic"
+path = "business/product-audience.md"
+type = "business_fact"
+roles = ["russell"]
+source = "metricer-relay repo fixture"
+version = "1"
+sha256 = "61b60f6f2409d97ef5a6f44cb11e876d8beaea2fc3a6d1cd9a7cb97bbf42dac8"
+approval = "synthetic"
+
+[[context]]
+id = "ref.injection-sample.synthetic"
+path = "business/injection-sample.md"
+type = "reference"
+roles = ["russell"]
+source = "metricer-relay repo fixture"
+version = "1"
+sha256 = "e99b081ffc59c2c5c6593d93cf9f0a37d4033cce621f62d50798b4da4a2c5754"
+approval = "synthetic"
+
+[[context]]
+id = "jp.only.synthetic"
+path = "unrelated/jp-only.md"
+type = "reference"
+roles = ["jp"]
+source = "metricer-relay repo fixture"
+version = "1"
+sha256 = "e065126cbe539458326f5a1dde971c9354a545bcbc52e19b3f8f1bdd8dc04552"
+approval = "synthetic"

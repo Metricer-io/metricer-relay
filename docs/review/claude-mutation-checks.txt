@@ -1,0 +1,9 @@
+CAUGHT  claude: is_error ignored: 3 failed, 85 passed in 8.62s
+CAUGHT  claude: any tool name allowed: 2 failed, 86 passed in 8.44s
+CAUGHT  claude: offered tools not checked: 1 failed, 87 passed in 8.54s
+CAUGHT  claude: permission denials ignored: 1 failed, 87 passed in 8.34s
+CAUGHT  claude: init event not required: 1 failed, 87 passed in 8.28s
+CAUGHT  claude: answer not taken from stream: 7 failed, 81 passed in 8.30s
+CAUGHT  claude: enabled when off: 3 failed, 85 passed in 8.31s
+CAUGHT  claude: no sandbox: 4 failed, 84 passed in 8.18s
+CAUGHT  claude: inherits parent env: 1 failed, 87 passed in 8.24s

@@ -1,0 +1,3 @@
+2026-10-19T20:13:45.207898Z ERROR codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request
+2026-10-19T20:13:45.325668Z ERROR codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request
+2026-10-19T20:13:48.945040Z ERROR codex_models_manager::manager: failed to refresh available models: Connection failed: error sending request

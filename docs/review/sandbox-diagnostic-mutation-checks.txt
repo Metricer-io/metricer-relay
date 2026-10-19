@@ -1,0 +1,5 @@
+CAUGHT  no system-file allowance: 1 failed, 90 passed in 8.35s
+CAUGHT  allowance widened to /Library/Preferences: 1 failed, 90 passed in 8.25s
+CAUGHT  allowance given to every worker: 1 failed, 90 passed in 8.35s
+CAUGHT  error items count as tools: 2 failed, 89 passed in 8.28s
+CAUGHT  top-level errors ignored: 1 failed, 90 passed in 8.67s

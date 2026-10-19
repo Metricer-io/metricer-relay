@@ -1,0 +1,1 @@
+Proposed test brief (not an approved campaign): create a structural outline for a proposed Metricer demo-booking funnel from the supplied context. Return page flow, section purpose, CTA intent and destination requirements, assumptions and missing inputs. No final copy, offers, pricing or performance claims.

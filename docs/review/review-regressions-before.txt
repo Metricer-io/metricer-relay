@@ -1,0 +1,5 @@
+=========================== short test summary info ============================
+FAILED tests/test_review_regressions.py::test_unreviewed_business_context_cannot_become_ready
+FAILED tests/test_review_regressions.py::test_second_caller_cannot_start_first_callers_task
+FAILED tests/test_review_regressions.py::test_truncated_events_cannot_certify_tool_free_success
+3 failed in 0.14s

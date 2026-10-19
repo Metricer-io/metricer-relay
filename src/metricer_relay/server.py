@@ -1,0 +1,152 @@
+"""FastMCP surface: six tools, nothing else. No shell, file, executable or credential tools."""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import secrets
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Annotated
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from fastmcp.server.auth import AccessToken
+from fastmcp.server.auth.providers.jwt import TokenVerifier
+from fastmcp.server.dependencies import get_access_token
+from pydantic import Field
+
+from .config import RelayConfig
+from .service import RelayError, TaskService
+
+INSTRUCTIONS = (
+    "Metricer Relay. Use only when Jame has explicitly opted a task into Relay. "
+    "Flow: submit_task (relay_opt_in=true) -> inspect_context (review the manifest) -> "
+    "start_job with the inspected manifest_hash -> get_status -> get_result. "
+    "Each task runs at most once; nothing is retried. Results are drafts for Russell/Jame review. "
+    "Tasks and jobs are visible only to the client that submitted them."
+)
+SCOPE = "relay"
+
+
+class HashedTokenVerifier(TokenVerifier):
+    """Bearer tokens checked against SHA-256 hashes in a local file (`client_id sha256hex` per line)."""
+
+    def __init__(self, token_file: Path):
+        super().__init__(required_scopes=[SCOPE])
+        self._entries: list[tuple[str, bytes]] = []
+        for line in Path(token_file).read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            client_id, digest = line.split()
+            self._entries.append((client_id, bytes.fromhex(digest)))
+        if not self._entries:
+            raise ValueError("token file has no entries")
+
+    async def verify_token(self, token: str) -> AccessToken | None:
+        presented = hashlib.sha256(token.encode("utf-8")).digest()
+        match = None
+        for client_id, digest in self._entries:  # compare against all entries, constant time each
+            if hmac.compare_digest(presented, digest):
+                match = client_id
+        if match is None:
+            return None
+        return AccessToken(token="redacted", client_id=match, scopes=[SCOPE])
+
+
+def new_token_line(client_id: str) -> tuple[str, str]:
+    """Return (token shown once to the operator, line to store in the token file)."""
+    if not client_id.replace("-", "").replace("_", "").isalnum():
+        raise ValueError("client_id may contain only letters, digits, '-' and '_'")
+    token = secrets.token_urlsafe(32)
+    return token, f"{client_id} {hashlib.sha256(token.encode()).hexdigest()}"
+
+
+def _caller() -> str:
+    tok = get_access_token()
+    return tok.client_id if tok is not None else "local-operator"
+
+
+def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskService | None = None) -> FastMCP:
+    holder: dict[str, TaskService] = {}
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        svc = service or TaskService(cfg)
+        holder["svc"] = svc
+        try:
+            yield
+        finally:
+            if service is None:
+                await svc.aclose()
+
+    if service is not None:
+        holder["svc"] = service
+
+    auth = None
+    if http_auth:
+        if cfg.token_file is None or not cfg.token_file.is_file():
+            raise ValueError("HTTP mode needs [http] token_file with at least one hashed token")
+        auth = HashedTokenVerifier(cfg.token_file)
+
+    mcp = FastMCP("metricer-relay", instructions=INSTRUCTIONS, auth=auth, lifespan=lifespan, mask_error_details=True)
+
+    def svc() -> TaskService:
+        return holder["svc"]
+
+    def guarded(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except RelayError as e:
+            raise ToolError(str(e)) from None
+
+    @mcp.tool
+    def submit_task(
+        relay_opt_in: Annotated[bool, Field(description="Must be true: confirms Jame explicitly opted this task into Relay.")],
+        role_id: Annotated[str, Field(description="Only 'russell' in this version.", max_length=32)],
+        objective: Annotated[str, Field(description="Task objective (a proposed test brief).", max_length=2000)],
+        context_ids: Annotated[list[str], Field(description="Registry context ids to include.", max_length=20)],
+        output_contract: Annotated[str, Field(description="Only 'russell_strategy_v1'.", max_length=64)],
+        idempotency_key: Annotated[str, Field(description="Caller-chosen key; resubmitting the same key returns the same task.", max_length=128)],
+        worker: Annotated[str, Field(description="Only 'codex' in this version.", max_length=32)] = "codex",
+    ) -> dict:
+        """Record an opted-in task. Launches nothing."""
+        return guarded(svc().submit_task, relay_opt_in=relay_opt_in, role_id=role_id, worker=worker, objective=objective,
+                       context_ids=context_ids, output_contract=output_contract, idempotency_key=idempotency_key,
+                       caller=_caller())
+
+    @mcp.tool
+    def inspect_context(task_id: Annotated[str, Field(max_length=64)]) -> dict:
+        """Show the exact manifest (context versions, hashes, approval labels, sizes, prompt preview, limits,
+        missing inputs) and its manifest_hash. Launches nothing."""
+        return guarded(svc().inspect_context, task_id, _caller())
+
+    @mcp.tool
+    async def start_job(task_id: Annotated[str, Field(max_length=64)],
+                        manifest_hash: Annotated[str, Field(max_length=64)]) -> dict:
+        """Start the single bounded run for an inspected manifest. Returns a job id immediately."""
+        try:
+            return await svc().start_job(task_id, manifest_hash, _caller())
+        except RelayError as e:
+            raise ToolError(str(e)) from None
+
+    @mcp.tool
+    def get_status(job_id: Annotated[str, Field(max_length=64)]) -> dict:
+        """Job state, elapsed time, exit code and token usage (or 'unknown')."""
+        return guarded(svc().get_status, job_id, _caller())
+
+    @mcp.tool
+    def get_result(job_id: Annotated[str, Field(max_length=64)]) -> dict:
+        """Bounded summary and artifact references for a finished job."""
+        return guarded(svc().get_result, job_id, _caller())
+
+    @mcp.tool
+    async def cancel_job(job_id: Annotated[str, Field(max_length=64)]) -> dict:
+        """Terminate the worker process group; partial output is preserved."""
+        try:
+            return await svc().cancel_job(job_id, _caller())
+        except RelayError as e:
+            raise ToolError(str(e)) from None
+
+    return mcp
