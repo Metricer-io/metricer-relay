@@ -1,0 +1,48 @@
+# Traefik dynamic config for the Relay integration endpoint. Installed (atomically) as
+# /etc/traefik/dynamic/metricer-relay.yml by install-it.sh; only this file is added, no other
+# router or service is touched. Only the MCP endpoint and the OAuth endpoints on relay.metricer.io
+# are routed; everything else 404s. Sign-in and registration get a stricter rate limit.
+http:
+  routers:
+    metricer-relay-it:
+      rule: "Host(`relay.metricer.io`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`) || Path(`/.well-known/oauth-authorization-server`) || Path(`/authorize`) || Path(`/revoke`))"
+      entryPoints:
+        - websecure
+      service: metricer-relay-it
+      middlewares:
+        - metricer-relay-it-ratelimit
+        - metricer-relay-it-body
+        - metricer-relay-it-headers
+      tls: __TLS__
+    metricer-relay-it-auth:
+      rule: "Host(`relay.metricer.io`) && (Path(`/token`) || Path(`/register`) || Path(`/oauth/consent`))"
+      entryPoints:
+        - websecure
+      service: metricer-relay-it
+      middlewares:
+        - metricer-relay-it-auth-ratelimit
+        - metricer-relay-it-body
+        - metricer-relay-it-headers
+      tls: __TLS__
+  middlewares:
+    metricer-relay-it-ratelimit:
+      rateLimit:
+        average: 5
+        burst: 20
+    metricer-relay-it-auth-ratelimit:
+      rateLimit:
+        average: 1
+        burst: 10
+    metricer-relay-it-body:
+      buffering:
+        maxRequestBodyBytes: 1048576
+    metricer-relay-it-headers:
+      headers:
+        stsSeconds: 31536000
+        customResponseHeaders:
+          Server: ""
+  services:
+    metricer-relay-it:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:8766"

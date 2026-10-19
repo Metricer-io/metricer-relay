@@ -1,0 +1,18 @@
+# OAuth mutation checks (20 Oct 2026): each mutation applied alone; tests/test_oauth.py must fail. Files restored after each.
+# Script: scripts/oauth_mutation_checks.py
+CAUGHT  registration ignores redirect allowlist: 1 failed, 2 passed in 1.42s
+CAUGHT  consent accepts wrong credentials: 1 failed, 4 passed in 2.05s
+CAUGHT  TOTP not required: 1 failed, 4 passed in 1.92s
+CAUGHT  TOTP codes replayable: 1 failed, 7 passed in 2.90s
+CAUGHT  no sign-in lockout: 1 failed, 7 passed in 3.08s
+CAUGHT  request not spent after 3 failures: 1 failed, 4 passed in 1.90s
+CAUGHT  authorization code reusable: 1 failed, 9 passed in 3.74s
+CAUGHT  refresh reuse does not revoke family: 1 failed, 11 passed in 4.43s
+CAUGHT  access tokens never expire: 1 failed, 11 passed in 4.49s
+CAUGHT  revocation is a no-op: 1 failed, 12 passed in 4.86s
+CAUGHT  authorize ignores resource: 1 failed, 8 passed in 3.38s
+CAUGHT  consent CSP drops redirect chain: 1 failed, 5 passed in 2.22s
+CAUGHT  caller ignores oauth claim: 1 failed, 13 passed in 5.60s
+CAUGHT  oauth allowed with real workers: 1 failed, 14 passed in 5.75s
+CAUGHT  owner file mode not checked: 1 failed, 15 passed in 5.66s
+15/15 mutations caught

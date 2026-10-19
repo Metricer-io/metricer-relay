@@ -12,7 +12,7 @@ KIT = Path(__file__).resolve().parents[1] / "deploy" / "vps"
 
 
 @pytest.mark.parametrize("script", ["relay-worker-run", "relay-firewall", "install.sh", "validate-fake.sh",
-                                    "real-smoke.sh", "uninstall.sh", "common.sh"])
+                                    "real-smoke.sh", "uninstall.sh", "common.sh", "install-it.sh"])
 def test_scripts_parse(script):
     assert subprocess.run(["/bin/bash", "-n", str(KIT / script)]).returncode == 0
 
@@ -24,6 +24,7 @@ def test_vps_configs_load_with_linux_isolation():
         assert cfg.isolation == "linux-container" and cfg.worker == worker
         assert cfg.claude_backend == claude and cfg.token_file is None  # no listener
         assert str(cfg.context_root).endswith("contexts/synthetic")
+        assert cfg.oauth is None
     real = load_config(KIT / "relay.claude.toml")
     assert real.claude_model == "claude-sonnet-5-5" and real.claude_max_budget_usd == 0.5
 
@@ -40,7 +41,8 @@ def test_worker_conf_example_matches_helper_keys_and_option_b():
 def test_sudoers_allows_only_the_helper():
     rules = [l for l in (KIT / "sudoers.relay").read_text().splitlines() if l and not l.startswith("#")]
     assert rules == ["Defaults!/usr/local/sbin/relay-worker-run !use_pty",
-                     "relay ALL=(root) NOPASSWD: /usr/local/sbin/relay-worker-run"]
+                     "relay ALL=(root) NOPASSWD: /usr/local/sbin/relay-worker-run",
+                     "relay-it ALL=(root) NOPASSWD: /usr/local/sbin/relay-worker-run"]
 
 
 def test_kit_never_references_mac_credentials():
@@ -130,7 +132,8 @@ def test_install_renders_worker_conf_without_placeholders(tmp_path):
     lines = (KIT / "install.sh").read_text().splitlines()
     start = next(i for i, l in enumerate(lines) if l.startswith('sed -e "s/^IMAGE_CODEX_ID='))
     end = next(i for i, l in enumerate(lines) if "still has placeholders" in l)
-    snippet = "\n".join(lines[start:end + 1]).replace('$(id -u relay)', '997').replace('$(id -g relay)', '981')
+    snippet = "\n".join(lines[start:end + 1]).replace('$(id -u relay-it)', '996').replace('$(id -g relay-it)', '980')
+    snippet = snippet.replace('$(id -u relay)', '997').replace('$(id -g relay)', '981')
     script = f'''set -euo pipefail
 die() {{ echo "STOPPED: $*" >&2; exit 1; }}
 APP={KIT.parents[1]}; ETC={tmp_path}; CODEX_ID=sha256:{"c" * 64}; FAKE_ID=sha256:{"f" * 64}
@@ -142,6 +145,7 @@ echo rendered-ok'''
     conf = (tmp_path / "worker.conf.new").read_text()
     body = [l for l in conf.splitlines() if l and not l.startswith("#")]
     assert "RUN_UID=997" in body and f"IMAGE_CODEX_ID=sha256:{'c' * 64}" in body
+    assert "IT_UID=996" in body and "IT_GID=980" in body
     assert f"IMAGE_CLAUDE_ID=sha256:{'d' * 64}" in body and f"IMAGE_CLAUDE_FAKE_ID=sha256:{'e' * 64}" in body
     assert not any("<" in l for l in body)
     # The real placeholder check still fires on an unfilled value.
@@ -188,3 +192,68 @@ def test_isolation_probe_targets_real_host_paths_and_docker_init():
         assert path in probe
     assert 'ls -A /srv' in probe  # a non-empty /srv still fails
     assert "^/(usr/)?sbin/docker-init$" in probe
+
+
+# --- integration endpoint for Grokbot -----------------------------------------------------------
+
+def test_integration_config_is_fake_only_with_its_own_data_and_loopback_http():
+    cfg = load_config(KIT / "relay.it.toml")
+    assert cfg.worker == "fake" and cfg.claude_backend == "off" and cfg.isolation == "linux-container"
+    assert str(cfg.data_dir) == "/srv/metricer-relay-it/data" and str(cfg.token_file) == "/srv/metricer-relay-it/tokens"
+    assert (cfg.http_host, cfg.http_port) == ("127.0.0.1", 8766)
+    assert str(cfg.context_root).endswith("contexts/synthetic")
+    o = cfg.oauth
+    assert o.base_url == "https://relay.metricer.io" and str(o.owner_file) == "/srv/metricer-relay-it/oauth/owner.json"
+    assert o.allow_loopback_redirects is False and all(u.startswith(("https://grok.com/", "https://www.cursor.com/")) for u in o.redirect_uris)
+
+
+@pytest.mark.parametrize("tls", ["{}", "{certResolver: letsencrypt}"])
+def test_traefik_route_publishes_only_mcp_and_oauth_on_the_relay_host(tls):
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load((KIT / "traefik-metricer-relay.yml.template").read_text().replace("__TLS__", tls))
+    routers = doc["http"]["routers"]
+    assert list(routers) == ["metricer-relay-it", "metricer-relay-it-auth"]
+    assert routers["metricer-relay-it"]["rule"] == (
+        "Host(`relay.metricer.io`) && (PathPrefix(`/mcp`) || Path(`/.well-known/oauth-protected-resource/mcp`) || "
+        "Path(`/.well-known/oauth-authorization-server`) || Path(`/authorize`) || Path(`/revoke`))")
+    assert routers["metricer-relay-it-auth"]["rule"] == (
+        "Host(`relay.metricer.io`) && (Path(`/token`) || Path(`/register`) || Path(`/oauth/consent`))")
+    assert "metricer-relay-it-auth-ratelimit" in routers["metricer-relay-it-auth"]["middlewares"]
+    for r in routers.values():
+        assert r["entryPoints"] == ["websecure"] and r["service"] == "metricer-relay-it"
+        assert set(r["middlewares"]) <= set(doc["http"]["middlewares"])
+    assert doc["http"]["services"]["metricer-relay-it"]["loadBalancer"]["servers"] == [{"url": "http://127.0.0.1:8766"}]
+    # Names never collide with the existing file-provider config (scout.yml) or the GHL MCP router.
+    assert all(n.startswith("metricer-relay-it") for part in ("routers", "middlewares", "services") for n in doc["http"][part])
+
+
+def test_integration_service_runs_as_its_own_user_on_loopback():
+    unit = (KIT / "metricer-relay-it.service").read_text()
+    assert "User=relay-it" in unit and "relay.it.toml serve --http" in unit
+    assert "ProtectHome=yes" in unit and "NoNewPrivileges" not in unit.split("[Service]")[1].split("[Install]")[0].replace("(so no NoNewPrivileges)", "")
+    script = (KIT / "install-it.sh").read_text()
+    assert "metricer-relay.yml" in script and "scout" not in script  # only its own Traefik file
+    assert "8766 must listen on loopback only" in script
+    # The service never starts without the owner sign-in, and the owner sets it up in their own terminal.
+    assert script.index("oauth owner-setup") < script.index("systemctl restart metricer-relay-it")
+    assert 'relay-it 600' in script and "grokbot" not in script
+
+
+def test_oauth_paths_routed_by_traefik_match_the_server(tmp_path, ctx_root):
+    """Every path the OAuth server needs from the internet is routed, and nothing else."""
+    import json as _json, os as _os
+    from metricer_relay.config import OAuthSettings, RelayConfig
+    from metricer_relay.oauth import new_owner_record
+    from metricer_relay.server import build_server
+    rec, _ = new_owner_record("x" * 16)
+    of = tmp_path / "owner.json"
+    fd = _os.open(of, _os.O_WRONLY | _os.O_CREAT, 0o600); _os.write(fd, _json.dumps(rec).encode()); _os.close(fd)
+    cfg = RelayConfig(data_dir=tmp_path / "d", context_root=ctx_root,
+                      oauth=OAuthSettings(base_url="https://relay.metricer.io", owner_file=of))
+    paths = {r.path for r in build_server(cfg, http_auth=True).http_app(path="/mcp").routes}
+    needed = {"/mcp", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server",
+              "/authorize", "/token", "/register", "/revoke", "/oauth/consent"}
+    assert needed <= paths
+    template = (KIT / "traefik-metricer-relay.yml.template").read_text()
+    routed = set(__import__("re").findall(r"Path(?:Prefix)?\(`([^`]+)`\)", template))
+    assert routed == needed

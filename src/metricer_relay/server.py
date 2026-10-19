@@ -65,7 +65,10 @@ def new_token_line(client_id: str) -> tuple[str, str]:
 
 def _caller() -> str:
     tok = get_access_token()
-    return tok.client_id if tok is not None else "local-operator"
+    if tok is None:
+        return "local-operator"
+    # OAuth clients are "oauth:<client_id>", so a registered client can never take an operator token's name.
+    return tok.claims.get("relay_caller") or tok.client_id
 
 
 def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskService | None = None) -> FastMCP:
@@ -85,7 +88,12 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         holder["svc"] = service
 
     auth = None
-    if http_auth:
+    if http_auth and cfg.oauth is not None:
+        from .oauth import RelayOAuthProvider
+
+        static = HashedTokenVerifier(cfg.token_file) if cfg.token_file is not None and cfg.token_file.is_file() else None
+        auth = RelayOAuthProvider(cfg.oauth, cfg.oauth_db_path, static_verifier=static)
+    elif http_auth:
         if cfg.token_file is None or not cfg.token_file.is_file():
             raise ValueError("HTTP mode needs [http] token_file with at least one hashed token")
         auth = HashedTokenVerifier(cfg.token_file)

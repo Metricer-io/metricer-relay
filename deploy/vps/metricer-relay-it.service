@@ -1,0 +1,29 @@
+# Integration MCP endpoint for Grokbot (fake workers only). /etc/systemd/system/metricer-relay-it.service
+[Unit]
+Description=Metricer Relay integration MCP endpoint (fake workers only)
+After=network-online.target docker.service relay-firewall.service
+Wants=network-online.target
+
+[Service]
+User=relay-it
+Group=relay-it
+WorkingDirectory=/srv/metricer-relay-it
+ExecStart=/opt/metricer-relay/venv/bin/python -m metricer_relay --config /srv/metricer-relay-it/relay.it.toml serve --http
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# Hardening that still lets it call `sudo -n relay-worker-run` (so no NoNewPrivileges).
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=512M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

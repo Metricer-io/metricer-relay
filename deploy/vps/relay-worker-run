@@ -19,6 +19,11 @@
 #   relay-worker-run check [codex|claude]     (readiness: no model call; see check_all)
 #   relay-worker-run login api-key|device     (root only, never via sudo: the dedicated Codex login)
 #   relay-worker-run login claude [console]   (root only: the dedicated Claude login)
+#
+# Integration profile: when the sudo caller is IT_SUDO_USER (the internet-facing MCP service for
+# Grokbot), the helper uses IT_DATA_DIR and IT_UID/IT_GID instead, runs ONLY the fake backends,
+# mounts NO credentials, and can list/kill only its own containers. Main and integration
+# containers carry a metricer-relay.profile label and never see each other.
 set -euo pipefail
 umask 077
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
@@ -30,7 +35,7 @@ if [[ -z "${SUDO_USER:-}" && -n "${RELAY_WORKER_CONF:-}" ]]; then CONF=$RELAY_WO
 die() { echo "relay-worker-run: $*" >&2; exit 2; }
 
 # --- config: KEY=VALUE lines, known keys only, never sourced -------------------------
-KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET"
+KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET IT_SUDO_USER IT_DATA_DIR IT_UID IT_GID"
 for k in $KEYS; do unset "C_$k"; done   # values come from the config file only
 [[ -f "$CONF" ]] || die "missing config $CONF"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -48,12 +53,24 @@ DOCKER=${C_DOCKER}
 C_BLOCKED_TARGETS=${C_BLOCKED_TARGETS:-}; C_ALLOWED_TARGET=${C_ALLOWED_TARGET:-}
 C_CLAUDE_CRED_DIR=${C_CLAUDE_CRED_DIR:-}; C_CLAUDE_ALLOWED_TARGET=${C_CLAUDE_ALLOWED_TARGET:-}
 
+# --- profile: who is calling (sudo sets SUDO_USER; it cannot be chosen by the caller) ---------
+CALLER=${SUDO_USER:-}
+# Test hook only, like RELAY_WORKER_CONF: ignored whenever sudo is in use.
+if [[ -z "${SUDO_USER:-}" && -n "${RELAY_TEST_SUDO_USER:-}" ]]; then CALLER=$RELAY_TEST_SUDO_USER; fi
+PROFILE=main; DATA=${C_DATA_DIR}; OWNER_UID=${C_RUN_UID}; OWNER_GID=${C_RUN_GID}
+if [[ -n "${C_IT_SUDO_USER:-}" && "$CALLER" == "${C_IT_SUDO_USER}" ]]; then
+  [[ "${C_IT_UID:-}" =~ ^[1-9][0-9]*$ && "${C_IT_GID:-}" =~ ^[1-9][0-9]*$ && -n "${C_IT_DATA_DIR:-}" ]] \
+    || die "integration profile needs IT_DATA_DIR and non-root numeric IT_UID/IT_GID"
+  [[ "${C_IT_UID}" != "${C_RUN_UID}" ]] || die "IT_UID must differ from RUN_UID"
+  PROFILE=it; DATA=${C_IT_DATA_DIR}; OWNER_UID=${C_IT_UID}; OWNER_GID=${C_IT_GID}
+fi
+
 valid_task() { [[ "$1" =~ ^task_[0-9a-f]{20}$ ]]; }
 
-# A real directory (no symlink) owned by RUN_UID and not writable by group/others.
-owned_dir() {
+# A real directory (no symlink) owned by the profile's uid and not writable by group/others.
+owned_dir() {  # <dir> [uid]
   [[ -d "$1" && ! -L "$1" ]] || return 1
-  [[ -n "$(find "$1" -maxdepth 0 -user "${C_RUN_UID}" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]]
+  [[ -n "$(find "$1" -maxdepth 0 -user "${2:-$OWNER_UID}" ! -perm -0020 ! -perm -0002 2>/dev/null)" ]]
 }
 
 image_for() {
@@ -99,16 +116,20 @@ cred_flags() {  # <family>
 run_flags() {  # <task_id> <task_dir> <family>
   printf '%s\n' \
     run --rm -i --init --name "relay-$1" --hostname relay-worker \
-    --label metricer-relay.worker=1 --label "metricer-relay.task=$1" \
-    --user "${C_RUN_UID}:${C_RUN_GID}" \
+    --label metricer-relay.worker=1 --label "metricer-relay.task=$1" --label "metricer-relay.profile=$PROFILE" \
+    --user "${OWNER_UID}:${OWNER_GID}" \
     --read-only --cap-drop ALL --security-opt no-new-privileges=true \
     --pids-limit "${C_PIDS}" --memory "${C_MEMORY}" --memory-swap "${C_MEMORY}" --cpus "${C_CPUS}" \
     --ulimit nofile=1024:1024 --stop-timeout 5 \
     --network "${C_NETWORK}" \
-    --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${C_RUN_UID},gid=${C_RUN_GID}" \
+    --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${OWNER_UID},gid=${OWNER_GID}" \
     --mount "type=bind,src=$2,dst=/work,readonly" \
     --mount "type=bind,src=$2/out,dst=/work/out" \
     --env HOME=/tmp --env TMPDIR=/tmp
+  if [[ $PROFILE == it ]]; then   # fake workers only: no login folder, no login variables
+    printf '%s\n' --env LANG=C.UTF-8 --env NO_COLOR=1
+    return
+  fi
   if [[ "$3" == claude ]]; then
     printf '%s\n' --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp --env LANG=C.UTF-8 --env NO_COLOR=1 \
       --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
@@ -120,9 +141,9 @@ run_flags() {  # <task_id> <task_dir> <family>
 
 cred_ok() {  # <family>
   if [[ "$1" == claude ]]; then
-    [[ -n "${C_CLAUDE_CRED_DIR}" ]] && owned_dir "${C_CLAUDE_CRED_DIR}"; return
+    [[ -n "${C_CLAUDE_CRED_DIR}" ]] && owned_dir "${C_CLAUDE_CRED_DIR}" "${C_RUN_UID}"; return
   fi
-  owned_dir "${C_CRED_DIR}" || return 1
+  owned_dir "${C_CRED_DIR}" "${C_RUN_UID}" || return 1
   [[ "${C_CRED_MODE}" == rw ]] && return 0
   local f="${C_CRED_DIR}/auth.json"
   [[ -f "$f" && ! -L "$f" && -n "$(find "$f" -maxdepth 0 -user "${C_RUN_UID}" ! -perm -0044 ! -perm -0022 2>/dev/null)" ]]
@@ -140,24 +161,41 @@ cmd_run() {
     *) die "unknown backend $backend" ;;
   esac
   family=$(family_of "$backend")
-  local dir="${C_DATA_DIR}/tasks/$task"
+  if [[ $PROFILE == it && "$backend" != fake && "$backend" != claude-fake ]]; then
+    die "the integration profile may run only the fake workers (got $backend)"
+  fi
+  local dir="${DATA}/tasks/$task"
   owned_dir "$dir" || die "task folder missing, a symlink, or not owned by the relay user"
   owned_dir "$dir/out" || die "task out folder missing, a symlink, or not owned by the relay user"
-  cred_ok "$family" || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
+  [[ $PROFILE == it ]] || cred_ok "$family" || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
   read -r image image_id <<<"$(image_for "$backend")"
   verify_image "$image" "$image_id"
   flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" "$family")
   exec "$DOCKER" "${flags[@]}" "$image_id" "$@"
 }
 
+profile_of() {  # container's profile label ("" if none or no such container)
+  "$DOCKER" inspect -f '{{index .Config.Labels "metricer-relay.profile"}}' "relay-$1" 2>/dev/null || true
+}
+
 cmd_kill() {
   [[ $# -eq 1 ]] && valid_task "$1" || die "usage: kill <task_id>"
+  local owner; owner=$(profile_of "$1")
+  if [[ -n "$owner" && "$owner" != "$PROFILE" ]] || [[ $PROFILE == it && -z "$owner" ]]; then
+    "$DOCKER" ps -a -q --filter "name=^relay-$1\$" | grep -q . && die "container relay-$1 belongs to another profile"
+    return 0
+  fi
   "$DOCKER" kill "relay-$1" >/dev/null 2>&1 || true
   "$DOCKER" rm -f "relay-$1" >/dev/null 2>&1 || true
 }
 
-cmd_list() {
-  "$DOCKER" ps --filter label=metricer-relay.worker=1 --format '{{.Label "metricer-relay.task"}}'
+cmd_list() {  # this profile's running workers only (unlabelled ones predate profiles: main)
+  "$DOCKER" ps --filter label=metricer-relay.worker=1 --format '{{.Label "metricer-relay.profile"}} {{.Label "metricer-relay.task"}}' \
+    | while read -r prof task; do
+        [[ -z "$task" ]] && { task=$prof; prof=main; }
+        [[ "$prof" == "$PROFILE" ]] && echo "$task"
+      done
+  return 0
 }
 
 # --- readiness ------------------------------------------------------------------------
@@ -188,6 +226,7 @@ h=${ALLOWED%:*}; p=${ALLOWED##*:}; echo "egress_https $( [ "$(t "$h" "$p")" = op
 check_all() {  # [codex|claude]
   local fam=${1:-codex} ok
   case "$fam" in codex) P="" ;; claude) P="claude_" ;; *) die "usage: check [codex|claude]" ;; esac
+  [[ $PROFILE == it ]] && { check_it; return; }
   local backends="codex fake" creds=/codex-home other=/claude-home allowed=${C_ALLOWED_TARGET}
   if [[ $fam == claude ]]; then backends="claude claude-fake" creds=/claude-home other=/codex-home allowed=${C_CLAUDE_ALLOWED_TARGET}; fi
   for b in $backends; do
@@ -232,6 +271,36 @@ check_all() {  # [codex|claude]
   else
     check_codex "$image_id"
   fi
+  rm -rf -- "$dir"
+  local IFS=,; printf '{%s}\n' "${OUT[*]}"
+}
+
+# Integration profile: fake images, network, firewall, its own data dir, and the isolation probe in
+# the fake image with NO login folder visible. No real worker image, login or provider is touched.
+check_it() {
+  local ok b image image_id
+  for b in fake claude-fake; do
+    [[ $b == claude-fake && -z "${C_IMAGE_CLAUDE_FAKE:-}" ]] && continue
+    read -r image image_id <<<"$(image_for "$b")"
+    if got=$("$DOCKER" image inspect --format '{{.Id}}' "$image" 2>/dev/null) && [[ "$got" == "$image_id" ]]; then
+      result "image_$b" true "$image = $image_id"; else result "image_$b" false "$image not pinned to $image_id (got ${got:-none})"; fi
+  done
+  if net=$("$DOCKER" network inspect "${C_NETWORK}" --format '{{.Driver}} icc={{index .Options "com.docker.network.bridge.enable_icc"}} ipv6={{.EnableIPv6}} internal={{.Internal}}' 2>/dev/null) \
+     && [[ "$net" == "bridge icc=false ipv6=false internal=false" ]]; then result network true "$net"; else result network false "${net:-network ${C_NETWORK} missing}"; fi
+  if iptables -C DOCKER-USER -i br-relay -j RELAY-WORKER 2>/dev/null && iptables -C INPUT -i br-relay -j DROP 2>/dev/null; then
+    result firewall true "DOCKER-USER -> RELAY-WORKER and INPUT drop for br-relay present"; else result firewall false "relay firewall rules missing (run relay-firewall apply)"; fi
+  owned_dir "$DATA" && result data_dir true "$DATA (integration profile)" || result data_dir false "$DATA missing or not owned by uid $OWNER_UID"
+  result profile true "integration: fake workers only, no credentials mounted"
+  local task="task_00000000000000000000" dir="$DATA/tasks/task_00000000000000000000"
+  rm -rf -- "$dir"; install -d -m 0700 -o "$OWNER_UID" -g "$OWNER_GID" "$dir" "$dir/out"
+  flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" codex)
+  read -r _ image_id <<<"$(image_for fake)"
+  while read -r name status detail; do
+    [[ -n "$name" ]] || continue
+    [[ "$status" == ok ]] && ok=true || ok=false
+    result "$name" "$ok" "$detail"
+  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=${C_CLAUDE_ALLOWED_TARGET:-${C_ALLOWED_TARGET}}" \
+             --env "CREDS=/no-credentials" --env "OTHER_CREDS=/codex-home /claude-home" "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
   rm -rf -- "$dir"
   local IFS=,; printf '{%s}\n' "${OUT[*]}"
 }

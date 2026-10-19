@@ -95,6 +95,15 @@ def readiness(cfg: RelayConfig) -> dict:
 
 def _finish(cfg: RelayConfig, checks: dict) -> dict:
     ready = all(c["ok"] for c in checks.values())
+    if cfg.oauth is not None:
+        try:
+            from .oauth import load_owner
+
+            load_owner(cfg.oauth.owner_file)
+            http = {"ok": True, "detail": f"OAuth for {cfg.oauth.base_url}/mcp; owner file present (mode 0600)"}
+        except (OSError, ValueError) as e:
+            http = {"ok": False, "detail": f"OAuth owner file not usable ({e}); run `oauth owner-setup` yourself"}
+        return {"ready": ready, "checks": checks, "http_mode": http}
     http_ok = bool(cfg.token_file and cfg.token_file.is_file())
     http = {"ok": http_ok, "detail": "hashed token file present" if http_ok else "no token file; run add-token before serve --http"}
     return {"ready": ready, "checks": checks, "http_mode": http}
@@ -173,6 +182,12 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("readiness", help="local readiness checks")
     at = sub.add_parser("add-token", help="create an HTTP bearer token; prints it once, stores only its hash")
     at.add_argument("client_id")
+    oa = sub.add_parser("oauth", help="OAuth owner setup and client administration")
+    oa_sub = oa.add_subparsers(dest="oauth_cmd", required=True)
+    oa_sub.add_parser("owner-setup", help="set the owner passphrase and TOTP secret (interactive; run it yourself)")
+    oa_sub.add_parser("clients", help="list registered clients (no secrets)")
+    rv = oa_sub.add_parser("revoke-client", help="delete a client and revoke all its tokens")
+    rv.add_argument("client_id")
     a = ap.parse_args(argv)
 
     try:
@@ -200,6 +215,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"token for {a.client_id} (shown once; store it in the client's secret store):\n{token}", file=sys.stderr)
         return 0
 
+    if a.cmd == "oauth":
+        return _oauth_cmd(cfg, a)
+
     from .server import build_server
 
     if a.http:
@@ -208,6 +226,55 @@ def main(argv: list[str] | None = None) -> int:
     else:
         mcp = build_server(cfg)
         mcp.run(transport="stdio")
+    return 0
+
+
+def _oauth_cmd(cfg: RelayConfig, a) -> int:
+    if cfg.oauth is None:
+        print("enable [oauth] in the config first", file=sys.stderr)
+        return 2
+    from . import oauth as oauth_mod
+
+    if a.oauth_cmd == "owner-setup":
+        import getpass
+
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            print("owner-setup is interactive: run it yourself in a terminal", file=sys.stderr)
+            return 2
+        path = cfg.oauth.owner_file
+        if path.exists() and input(f"{path} exists; replace it (old passphrase and authenticator entry stop working)? [y/N] ").strip().lower() != "y":
+            return 1
+        pw = getpass.getpass("New owner passphrase (12+ characters): ")
+        if pw != getpass.getpass("Repeat: "):
+            print("passphrases differ", file=sys.stderr)
+            return 1
+        try:
+            rec, secret = oauth_mod.new_owner_record(pw)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            return 1
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(rec, f)
+        os.replace(tmp, path)
+        uri = f"otpauth://totp/Metricer%20Relay:owner?secret={secret}&issuer=Metricer%20Relay&digits=6&period=30"
+        print("Add this to your authenticator app (shown once, only in this terminal):\n"
+              f"  secret: {secret}\n  uri:    {uri}", file=sys.stderr)
+        code = input("Enter the 6-digit code your app now shows, to confirm: ").strip()
+        step = int(__import__("time").time()) // 30
+        if not any(oauth_mod.totp_at(secret, s) == code for s in (step - 1, step, step + 1)):
+            print("code did not match; the owner file was written, rerun owner-setup to start over", file=sys.stderr)
+            return 1
+        print("owner sign-in set up", file=sys.stderr)
+        return 0
+    store = oauth_mod.OAuthStore(cfg.oauth_db_path)
+    if a.oauth_cmd == "clients":
+        print(json.dumps(store.clients(), indent=2))
+        return 0
+    n = store.revoke_client(a.client_id)
+    print(f"client {a.client_id} removed; {n} token(s) revoked", file=sys.stderr)
     return 0
 
 

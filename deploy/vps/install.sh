@@ -32,6 +32,8 @@ prod_state > "$LOGDIR/production-before.txt"; cat "$LOGDIR/production-before.txt
 
 log "1. relay user and folders"
 getent passwd relay >/dev/null || useradd --system --user-group --home-dir "$SRV" --no-create-home --shell /usr/sbin/nologin relay
+# The internet-facing integration endpoint (install-it.sh) runs as its own user: no access to /srv/metricer-relay.
+getent passwd relay-it >/dev/null || useradd --system --user-group --home-dir /srv/metricer-relay-it --no-create-home --shell /usr/sbin/nologin relay-it
 install -d -m 0755 -o root -g root "$OPT" "$OPT/releases" "$ETC"
 install -d -m 0750 -o root -g relay "$SRV"
 install -d -m 0700 -o relay -g relay "$SRV/data" "$SRV/data/tasks" "$SRV/credentials" "$SRV/credentials/codex-home" \
@@ -72,6 +74,7 @@ log "6. helper config and firewall config"
 sed -e "s/^IMAGE_CODEX_ID=.*/IMAGE_CODEX_ID=$CODEX_ID/" -e "s/^IMAGE_FAKE_ID=.*/IMAGE_FAKE_ID=$FAKE_ID/" \
     -e "s/^IMAGE_CLAUDE_ID=.*/IMAGE_CLAUDE_ID=$CLAUDE_ID/" -e "s/^IMAGE_CLAUDE_FAKE_ID=.*/IMAGE_CLAUDE_FAKE_ID=$CLAUDE_FAKE_ID/" \
     -e "s/^RUN_UID=.*/RUN_UID=$(id -u relay)/" -e "s/^RUN_GID=.*/RUN_GID=$(id -g relay)/" \
+    -e "s/^IT_UID=.*/IT_UID=$(id -u relay-it)/" -e "s/^IT_GID=.*/IT_GID=$(id -g relay-it)/" \
     "$APP/deploy/vps/worker.conf.example" > "$ETC/worker.conf.new"
 grep -v '^#' "$ETC/worker.conf.new" | grep -q '<' && die "worker.conf still has placeholders"   # comments may contain <...>
 install -m 0644 -o root -g root "$ETC/worker.conf.new" "$ETC/worker.conf" && rm -f "$ETC/worker.conf.new"

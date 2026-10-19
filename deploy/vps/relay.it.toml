@@ -1,0 +1,38 @@
+# Metricer Relay integration profile for Grokbot (fake workers only). Installed as
+# /srv/metricer-relay-it/relay.it.toml (root:relay-it 0640). Served by metricer-relay-it.service as the
+# `relay-it` user on 127.0.0.1:8766; Traefik publishes it at https://relay.metricer.io (MCP at /mcp,
+# plus the OAuth endpoints). Grokbot connects with OAuth; only the owner can approve a connection.
+# Real workers are disabled twice: here (worker = "fake", Claude off) and in the root helper, which
+# lets the relay-it user start only the fake images, with no credentials mounted.
+
+[relay]
+data_dir = "/srv/metricer-relay-it/data"          # its own database and task folders
+context_root = "/opt/metricer-relay/app/contexts/synthetic"   # synthetic fixture only
+worker = "fake"
+fake_mode = "success"
+
+[isolation]
+mode = "linux-container"
+helper = "/usr/local/sbin/relay-worker-run"
+sudo = "/usr/bin/sudo"
+helper_conf = "/etc/metricer-relay/worker.conf"
+
+[claude]
+backend = "off"
+
+[http]
+# Operator tokens for server-side tests only (it_handoff_test.py): one line per client,
+# `<client_id> <sha256 of its token>`; the clear tokens live only in root-only files on the VPS.
+# The client id is the task owner: every client sees only its own tasks.
+token_file = "/srv/metricer-relay-it/tokens"
+host = "127.0.0.1"
+port = 8766
+
+[oauth]
+# OAuth 2.1 for Grokbot: dynamic client registration, Authorization Code + PKCE (S256), rotating
+# refresh tokens. Registering grants nothing: every connection needs the owner's sign-in (passphrase +
+# authenticator code) on the consent page. OAuth clients own tasks as `oauth:<client_id>`.
+# Redirect URIs are limited to Grok's and Cursor's callbacks (the built-in default list).
+enabled = true
+base_url = "https://relay.metricer.io"
+owner_file = "/srv/metricer-relay-it/oauth/owner.json"   # relay-it 0600; written by `oauth owner-setup`

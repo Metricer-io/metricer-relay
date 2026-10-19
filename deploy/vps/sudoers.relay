@@ -1,6 +1,9 @@
 # /etc/sudoers.d/metricer-relay (root:root 0440; check with: visudo -cf <file>)
-# The relay user may run exactly one root command, the worker launcher. No env is kept
-# (sudo's env_reset), so the helper cannot be pointed at another config.
+# The relay users may run exactly one root command, the worker launcher. No env is kept
+# (sudo's env_reset), so the helper cannot be pointed at another config. The helper tells the
+# two callers apart by SUDO_USER: relay-it (the internet-facing integration endpoint) may start
+# only fake workers, with no credentials mounted.
 # !use_pty keeps the helper in Relay's process group, so cancel/timeout signals reach it.
 Defaults!/usr/local/sbin/relay-worker-run !use_pty
 relay ALL=(root) NOPASSWD: /usr/local/sbin/relay-worker-run
+relay-it ALL=(root) NOPASSWD: /usr/local/sbin/relay-worker-run

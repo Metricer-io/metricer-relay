@@ -1,0 +1,8 @@
+CAUGHT it may run real workers: 1 failed, 29 passed in 7.37s
+CAUGHT it gets credential mounts: 1 failed, 28 passed in 7.10s
+CAUGHT it uses the main data dir: 1 failed, 28 passed in 7.00s
+CAUGHT it runs as the relay uid: 1 failed, 28 passed in 6.82s
+CAUGHT kill ignores profiles: 1 failed, 31 passed in 7.34s
+CAUGHT list shows all profiles: 1 failed, 31 passed in 7.19s
+CAUGHT sudoers lets relay-it run anything: 1 failed, 42 passed in 7.63s
+CAUGHT it config uses a real worker: 1 failed, 24 passed in 4.94s

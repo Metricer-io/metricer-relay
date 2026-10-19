@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+from urllib.parse import urlparse
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -17,6 +18,50 @@ FAKE_MODES = ("success", "fail", "malformed", "contract_violation", "hang", "exi
 
 class ConfigError(ValueError):
     pass
+
+
+# Grok's connector callbacks and the Cursor callback Grok Bot uses (same list as the GHL MCP).
+DEFAULT_REDIRECT_URIS = (
+    "https://grok.com/connectors-oauth-exchange-code/",
+    "https://grok.com/connectors/oauth/callback",
+    "https://www.cursor.com/agents/mcp/oauth/callback",
+)
+# Browsers apply the consent page's form-action to every redirect after Approve, so origins a
+# callback immediately redirects to must be allowed too (exact origins, keyed by callback origin).
+# www.cursor.com answers 308 to cursor.com, which answers 302 to Grok Bot's loopback receiver.
+CALLBACK_REDIRECT_ORIGINS = {"https://www.cursor.com": ("https://cursor.com", "http://localhost:8787")}
+
+
+@dataclass(frozen=True)
+class OAuthSettings:
+    """[oauth]: the HTTP endpoint's own authorization server (oauth.py). Only the owner can grant access."""
+
+    base_url: str  # public origin, e.g. https://relay.metricer.io (the MCP resource is base_url + /mcp)
+    owner_file: Path
+    redirect_uris: tuple[str, ...] = DEFAULT_REDIRECT_URIS
+    allow_loopback_redirects: bool = False  # local tests only
+    access_ttl_s: int = 3600
+    refresh_ttl_s: int = 30 * 86400
+    code_ttl_s: int = 300
+    consent_ttl_s: int = 600
+    max_clients: int = 25
+    registrations_per_hour: int = 10
+    failures_before_lockout: int = 5
+    lockout_window_s: int = 900
+
+    def __post_init__(self) -> None:
+        u = urlparse(self.base_url)
+        if u.path not in ("", "/") or u.query or u.fragment or not u.hostname:
+            raise ConfigError("[oauth] base_url must be an origin such as https://relay.metricer.io")
+        if u.scheme != "https" and not (u.scheme == "http" and _is_loopback(u.hostname)):
+            raise ConfigError("[oauth] base_url must use https (plain http only on loopback, for local tests)")
+        if not self.owner_file.is_absolute():
+            raise ConfigError("[oauth] owner_file must be an absolute path")
+        for r in self.redirect_uris:
+            if urlparse(r).scheme != "https":
+                raise ConfigError("[oauth] redirect_uris must be https (loopback test callbacks use allow_loopback_redirects)")
+        if not (60 <= self.access_ttl_s <= 86400 and 60 <= self.code_ttl_s <= 600 and 3600 <= self.refresh_ttl_s <= 90 * 86400):
+            raise ConfigError("[oauth] token lifetimes out of range")
 
 
 @dataclass(frozen=True)
@@ -75,6 +120,7 @@ class RelayConfig:
     token_file: Path | None = None
     http_host: str = "127.0.0.1"
     http_port: int = 8765
+    oauth: OAuthSettings | None = None
     limits: Limits = field(default_factory=Limits)
 
     def __post_init__(self) -> None:
@@ -118,6 +164,9 @@ class RelayConfig:
             raise ConfigError("claude model may contain only letters, digits, '.', '-' and '_'")
         if self.codex_model is not None and not _safe_token(self.codex_model):
             raise ConfigError("codex_model may contain only letters, digits, '.', '-' and '_'")
+        if self.oauth is not None and (self.worker != "fake" or self.claude_backend != "off"):
+            # The OAuth endpoint is for the Grokbot integration test: fake worker only.
+            raise ConfigError("[oauth] is allowed only with worker = 'fake' and [claude] backend = 'off'")
         if not _is_loopback(self.http_host):
             # No public exposure in this milestone.
             raise ConfigError("http_host must be a loopback address (127.0.0.1 or ::1)")
@@ -125,6 +174,10 @@ class RelayConfig:
     @property
     def db_path(self) -> Path:
         return self.data_dir / "relay.sqlite3"
+
+    @property
+    def oauth_db_path(self) -> Path:
+        return self.data_dir / "oauth.sqlite3"
 
 
 def _safe_token(s: str) -> bool:
@@ -158,6 +211,7 @@ def load_config(path: Path) -> RelayConfig:
     claude = raw.get("claude", {})
     iso = raw.get("isolation", {})
     http = raw.get("http", {})
+    oauth = raw.get("oauth", {})
     data_dir = p("data_dir", relay)
     context_root = p("context_root", relay)
     if data_dir is None or context_root is None:
@@ -184,4 +238,16 @@ def load_config(path: Path) -> RelayConfig:
         token_file=p("token_file", http),
         http_host=http.get("host", "127.0.0.1"),
         http_port=int(http.get("port", 8765)),
+        oauth=_oauth(oauth, p) if oauth.get("enabled") else None,
     )
+
+
+def _oauth(sec: dict, p) -> OAuthSettings:
+    owner = p("owner_file", sec)
+    if owner is None or not sec.get("base_url"):
+        raise ConfigError("[oauth] needs base_url and owner_file")
+    kw = {k: int(sec[k]) for k in ("access_ttl_s", "refresh_ttl_s", "code_ttl_s") if k in sec}
+    if "redirect_uris" in sec:
+        kw["redirect_uris"] = tuple(str(u) for u in sec["redirect_uris"])
+    return OAuthSettings(base_url=str(sec["base_url"]), owner_file=owner,
+                         allow_loopback_redirects=bool(sec.get("allow_loopback_redirects", False)), **kw)

@@ -365,3 +365,102 @@ def test_helper_kill_and_list(helper_env):
     assert r.returncode == 0 and argv == ["rm", "-f", f"relay-{h['task']}"]  # last call; kill came first
     r, argv = h["run"]("list")
     assert r.stdout.strip() == h["task"] and "label=metricer-relay.worker=1" in argv
+
+
+# --- integration profile (sudo caller relay-it: the internet-facing Grokbot endpoint) ---------
+
+@pytest.fixture
+def it_env(tmp_path):
+    """Helper config with an integration profile owned by this test user; the main profile's
+    RUN_UID is another uid, so main folders and logins are never usable from relay-it."""
+    uid, gid = os.getuid(), os.getgid()
+    main, it = tmp_path / "main", tmp_path / "it"
+    task = "task_0123456789abcdef0123"
+    for root in (main, it):
+        (root / "tasks" / task / "out").mkdir(parents=True)
+        for d in (root, root / "tasks", root / "tasks" / task, root / "tasks" / task / "out"):
+            d.chmod(0o700)
+    log = tmp_path / "docker.log"
+    labels = tmp_path / "labels"  # "<task> <profile>" lines the stub reports for inspect/ps
+    labels.write_text(f"task_aaaaaaaaaaaaaaaaaaaa main\n{task} it\n")
+    docker = _exe(tmp_path / "docker", f'''#!/bin/bash
+printf '%s\\n' "$@" >> {log}
+case "$1" in
+  image) echo "sha256:{'a' * 64}" ;;
+  inspect) t=${{@: -1}}; t=${{t#relay-}}; awk -v t="$t" '$1==t{{print $2}}' {labels} ;;
+  ps) if [[ "$*" == *"-q"* ]]; then n=${{@: -1}}; n=${{n#name=^relay-}}; n=${{n%$}}; grep -q "^$n " {labels} && echo cid; 
+      else while read -r t p; do echo "$p $t"; done < {labels}; fi ;;
+esac
+''')
+    conf = tmp_path / "worker.conf"
+    conf.write_text(f"""DOCKER={docker}
+DATA_DIR={main}
+CRED_DIR={tmp_path}/cred
+CRED_MODE=rw
+IMAGE_CODEX=c
+IMAGE_CODEX_ID=sha256:{'a' * 64}
+IMAGE_FAKE=f
+IMAGE_FAKE_ID=sha256:{'a' * 64}
+NETWORK=relay-worker
+RUN_UID=4242
+RUN_GID=4242
+MEMORY=1536m
+CPUS=1.0
+PIDS=256
+CLAUDE_CRED_DIR={tmp_path}/ccred
+IMAGE_CLAUDE_FAKE=cf
+IMAGE_CLAUDE_FAKE_ID=sha256:{'a' * 64}
+IT_SUDO_USER=relay-it
+IT_DATA_DIR={it}
+IT_UID={uid}
+IT_GID={gid}
+""")
+
+    def run(*args, caller="relay-it"):
+        log.write_text("")
+        env = {"PATH": "/usr/bin:/bin", "RELAY_WORKER_CONF": str(conf), "RELAY_TEST_SUDO_USER": caller}
+        r = subprocess.run(["/bin/bash", str(HELPER), *args], capture_output=True, text=True, env=env)
+        return r, log.read_text().splitlines()
+
+    return {"run": run, "task": task, "it": it, "main": main, "uid": uid, "gid": gid}
+
+
+def test_integration_profile_runs_fake_workers_without_credentials(it_env):
+    h = it_env
+    r, argv = h["run"]("run", h["task"], "fake", "--", "/usr/bin/python3", "-I", "/opt/relay-fake/fake_codex.py")
+    assert r.returncode == 0, r.stderr
+    run = argv[argv.index("run"):]
+    assert run[run.index("--user") + 1] == f"{h['uid']}:{h['gid']}"
+    mounts = [run[i + 1] for i, a in enumerate(run) if a == "--mount"]
+    ws = h["it"] / "tasks" / h["task"]
+    assert mounts == [f"type=bind,src={ws},dst=/work,readonly", f"type=bind,src={ws}/out,dst=/work/out"]
+    joined = " ".join(run)
+    assert "codex-home" not in joined and "claude-home" not in joined and "CODEX_HOME" not in joined
+    assert "metricer-relay.profile=it" in run and str(h["main"]) not in joined
+    r, argv = h["run"]("run", h["task"], "claude-fake", "--", "/usr/bin/python3", "-I", "/opt/relay-fake/fake_claude.py")
+    assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.parametrize("backend,argv0", [("codex", "/usr/local/bin/codex"), ("claude", "/usr/local/bin/claude")])
+def test_integration_profile_refuses_real_workers(it_env, backend, argv0):
+    r, argv = it_env["run"]("run", it_env["task"], backend, "--", argv0)
+    assert r.returncode != 0 and "only the fake workers" in r.stderr
+    assert "run" not in argv  # docker never started
+
+
+def test_integration_profile_uses_only_its_own_folders_and_containers(it_env):
+    h = it_env
+    other = "task_bbbbbbbbbbbbbbbbbbbb"
+    (h["main"] / "tasks" / other / "out").mkdir(parents=True)
+    r, _ = h["run"]("run", other, "fake", "--", "/usr/bin/python3", "-I", "/opt/relay-fake/fake_codex.py")
+    assert r.returncode != 0 and "task folder" in r.stderr  # a main-profile task is not visible to relay-it
+    r, _ = h["run"]("list")
+    assert r.stdout.split() == [h["task"]]
+    r, _ = h["run"]("list", caller="relay")
+    assert r.stdout.split() == ["task_aaaaaaaaaaaaaaaaaaaa"]
+    r, argv = h["run"]("kill", "task_aaaaaaaaaaaaaaaaaaaa")
+    assert r.returncode != 0 and "another profile" in r.stderr and "kill" not in argv
+    r, argv = h["run"]("kill", h["task"])
+    assert r.returncode == 0 and "kill" in argv
+    r, argv = h["run"]("kill", h["task"], caller="relay")
+    assert r.returncode != 0 and "another profile" in r.stderr and "kill" not in argv

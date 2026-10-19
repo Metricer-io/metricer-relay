@@ -27,3 +27,9 @@ IMAGE_CLAUDE_ID=sha256:<fill after build>
 IMAGE_CLAUDE_FAKE=metricer-relay-worker:claude-fake
 IMAGE_CLAUDE_FAKE_ID=sha256:<fill after build>
 CLAUDE_ALLOWED_TARGET=api.anthropic.com:443
+# Integration profile (Grokbot endpoint): the sudo caller relay-it gets its own data dir and uid,
+# fake workers only, no credentials. Filled by install.sh.
+IT_SUDO_USER=relay-it
+IT_DATA_DIR=/srv/metricer-relay-it/data
+IT_UID=<uid of relay-it>
+IT_GID=<gid of relay-it>
