@@ -437,8 +437,11 @@ def test_integration_profile_runs_fake_workers_without_credentials(it_env):
     joined = " ".join(run)
     assert "codex-home" not in joined and "claude-home" not in joined and "CODEX_HOME" not in joined
     assert "metricer-relay.profile=it" in run and str(h["main"]) not in joined
+    # The fake workers make no network calls: integration containers get no network at all.
+    assert run[run.index("--network") + 1] == "none" and run.count("--network") == 1
     r, argv = h["run"]("run", h["task"], "claude-fake", "--", "/usr/bin/python3", "-I", "/opt/relay-fake/fake_claude.py")
     assert r.returncode == 0, r.stderr
+    assert argv[argv.index("--network") + 1] == "none"
 
 
 @pytest.mark.parametrize("backend,argv0", [("codex", "/usr/local/bin/codex"), ("claude", "/usr/local/bin/claude")])
@@ -464,3 +467,28 @@ def test_integration_profile_uses_only_its_own_folders_and_containers(it_env):
     assert r.returncode == 0 and "kill" in argv
     r, argv = h["run"]("kill", h["task"], caller="relay")
     assert r.returncode != 0 and "another profile" in r.stderr and "kill" not in argv
+
+
+def test_network_probe_requires_blocked_https_and_loopback_only_for_integration(tmp_path):
+    # Exercise the actual shell probe decision against reachable/blocked HTTPS and interfaces.
+    helper = HELPER.read_text()
+    start = helper.index('h=${ALLOWED%:*}; p=${ALLOWED##*:}\nif ')
+    end = helper.index("\n'\n", start)
+    probe = helper[start:end]
+    for policy, reachable, interfaces, expected_https, expected_none in [
+        ("none", "blocked", "lo", "ok", "ok"),
+        ("none", "open", "lo", "fail", "ok"),
+        ("none", "blocked", "eth0\nlo", "ok", "fail"),
+        ("none", "blocked", "", "ok", "fail"),
+        ("https", "open", "eth0\nlo", "ok", None),
+        ("https", "blocked", "eth0\nlo", "fail", None),
+    ]:
+        env = {"NETWORK_POLICY": policy, "REACHABLE": reachable, "INTERFACES": interfaces,
+               "ALLOWED": "api.anthropic.com:443"}
+        script = 't() { echo "$REACHABLE"; }; ls() { printf "%s\\n" "$INTERFACES"; };\n' + probe
+        r = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, check=True)
+        assert f"egress_https {expected_https} " in r.stdout
+        if expected_none is not None:
+            assert f"network_none {expected_none} " in r.stdout
+        else:
+            assert "network_none" not in r.stdout

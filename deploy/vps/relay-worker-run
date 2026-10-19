@@ -121,7 +121,7 @@ run_flags() {  # <task_id> <task_dir> <family>
     --read-only --cap-drop ALL --security-opt no-new-privileges=true \
     --pids-limit "${C_PIDS}" --memory "${C_MEMORY}" --memory-swap "${C_MEMORY}" --cpus "${C_CPUS}" \
     --ulimit nofile=1024:1024 --stop-timeout 5 \
-    --network "${C_NETWORK}" \
+    --network "$( [[ $PROFILE == it ]] && echo none || echo "${C_NETWORK}" )" \
     --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${OWNER_UID},gid=${OWNER_GID}" \
     --mount "type=bind,src=$2,dst=/work,readonly" \
     --mount "type=bind,src=$2/out,dst=/work/out" \
@@ -220,7 +220,14 @@ echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:
 grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
 bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done
 echo "egress_blocked $( [ -z "$bad" ] && echo ok || echo fail )${bad:- all blocked}"
-h=${ALLOWED%:*}; p=${ALLOWED##*:}; echo "egress_https $( [ "$(t "$h" "$p")" = open ] && echo ok || echo fail ) $ALLOWED"
+h=${ALLOWED%:*}; p=${ALLOWED##*:}
+if [ "${NETWORK_POLICY:-https}" = none ]; then
+  echo "egress_https $( [ "$(t "$h" "$p")" = blocked ] && echo ok || echo fail ) $ALLOWED must be blocked"
+  interfaces=$(ls -1 /sys/class/net 2>/dev/null) || interfaces=unknown
+  echo "network_none $( [ "$interfaces" = lo ] && echo ok || echo fail ) interfaces=$interfaces"
+else
+  echo "egress_https $( [ "$(t "$h" "$p")" = open ] && echo ok || echo fail ) $ALLOWED"
+fi
 '
 
 check_all() {  # [codex|claude]
@@ -275,7 +282,7 @@ check_all() {  # [codex|claude]
   local IFS=,; printf '{%s}\n' "${OUT[*]}"
 }
 
-# Integration profile: fake images, network, firewall, its own data dir, and the isolation probe in
+# Integration profile: fake images, no network, its own data dir, and the isolation probe in
 # the fake image with NO login folder visible. No real worker image, login or provider is touched.
 check_it() {
   local ok b image image_id
@@ -285,12 +292,9 @@ check_it() {
     if got=$("$DOCKER" image inspect --format '{{.Id}}' "$image" 2>/dev/null) && [[ "$got" == "$image_id" ]]; then
       result "image_$b" true "$image = $image_id"; else result "image_$b" false "$image not pinned to $image_id (got ${got:-none})"; fi
   done
-  if net=$("$DOCKER" network inspect "${C_NETWORK}" --format '{{.Driver}} icc={{index .Options "com.docker.network.bridge.enable_icc"}} ipv6={{.EnableIPv6}} internal={{.Internal}}' 2>/dev/null) \
-     && [[ "$net" == "bridge icc=false ipv6=false internal=false" ]]; then result network true "$net"; else result network false "${net:-network ${C_NETWORK} missing}"; fi
-  if iptables -C DOCKER-USER -i br-relay -j RELAY-WORKER 2>/dev/null && iptables -C INPUT -i br-relay -j DROP 2>/dev/null; then
-    result firewall true "DOCKER-USER -> RELAY-WORKER and INPUT drop for br-relay present"; else result firewall false "relay firewall rules missing (run relay-firewall apply)"; fi
+  result network true "none (integration containers do not join the worker bridge)"
   owned_dir "$DATA" && result data_dir true "$DATA (integration profile)" || result data_dir false "$DATA missing or not owned by uid $OWNER_UID"
-  result profile true "integration: fake workers only, no credentials mounted"
+  result profile true "integration: fake workers only, no credentials mounted, network none"
   local task="task_00000000000000000000" dir="$DATA/tasks/task_00000000000000000000"
   rm -rf -- "$dir"; install -d -m 0700 -o "$OWNER_UID" -g "$OWNER_GID" "$dir" "$dir/out"
   flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" codex)
@@ -299,7 +303,7 @@ check_it() {
     [[ -n "$name" ]] || continue
     [[ "$status" == ok ]] && ok=true || ok=false
     result "$name" "$ok" "$detail"
-  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=${C_CLAUDE_ALLOWED_TARGET:-${C_ALLOWED_TARGET}}" \
+  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "NETWORK_POLICY=none" --env "BLOCKED=${C_BLOCKED_TARGETS//,/ } 1.1.1.1:443 1.1.1.1:53 8.8.8.8:53" --env "ALLOWED=${C_CLAUDE_ALLOWED_TARGET:-${C_ALLOWED_TARGET}}" \
              --env "CREDS=/no-credentials" --env "OTHER_CREDS=/codex-home /claude-home" "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
   rm -rf -- "$dir"
   local IFS=,; printf '{%s}\n' "${OUT[*]}"

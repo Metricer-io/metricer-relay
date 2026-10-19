@@ -1,6 +1,6 @@
 # Integration worker network: measured restrictions and the provider-only question (20 Oct 2026)
 
-No network rule was changed. These are findings only.
+The measurements below describe the original deployment. The integration-only fix now uses `--network none`; see the implementation note below. Real-worker networking is unchanged.
 
 ## Method
 
@@ -62,3 +62,16 @@ No network rule was changed. These are findings only.
 1. **Integration profile → `--network none`.** Re-run both fake validations and the handoff test. No real run is needed.
 2. **Prepare the proxy for real workers in log-only mode:** an internal network, an allowlisted CONNECT proxy, and `HTTPS_PROXY` in the worker flags. Validate it with the fake workers only.
 3. **With your approval of one real run per family,** record the hostnames each worker actually uses. Then switch the proxy to enforce that list and drop the direct 443 rule.
+
+
+## Integration-only implementation (20 Oct 2026)
+
+The helper selects `--network none` for both fake backends under the integration profile.
+Readiness checks that public HTTPS and numeric HTTPS/DNS destinations are blocked and that
+the container has only the loopback interface. Main-profile readiness still requires provider
+HTTPS. No credentials or real-worker permissions are added to the integration profile.
+Deployment requires refreshing both fake validations and the public synthetic handoff.
+
+The provider proxy is follow-up work only, not part of this release. It is not implemented.
+A live Grokbot-to-Claude run also remains separate: the OAuth endpoint, integration helper
+and credential mounts continue to refuse real workers. Both real-run markers remain in place.
