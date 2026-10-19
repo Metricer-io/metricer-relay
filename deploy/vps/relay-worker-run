@@ -145,7 +145,7 @@ touch /work/relay-probe 2>/dev/null && echo "work_read_only fail writable" || ec
 touch /work/out/.relay-probe 2>/dev/null && rm -f /work/out/.relay-probe && echo "out_writable ok" || echo "out_writable fail not writable"
 hidden=""; for p in /var/run/docker.sock /run/docker.sock /etc/metricer-relay /srv /root/.ssh /host; do [ -e "$p" ] && hidden="$hidden $p"; done
 echo "host_paths_absent $( [ -z "$hidden" ] && echo ok || echo fail )${hidden:- none visible}"
-extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
+extra=$(awk "{print \$5}" /proc/self/mountinfo | grep -vE "^/(proc|dev|sys)(/|$)|^/$|^/tmp$|^/etc/(hosts|hostname|resolv.conf)$|^/sbin/docker-init$|^/work$|^/work/out$|^/codex-home(/auth.json)?$" | tr "\n" " ")
 echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:-/work /work/out /codex-home only}"
 grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
 bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done
@@ -185,8 +185,10 @@ check_all() {
     result codex_auth true "logged in (dedicated credentials)"; else result codex_auth false "not logged in"; fi
   # Connectivity with TLS verification on: `codex doctor` sends GET /models and a WebSocket
   # handshake only (verified 20 Oct 2026 from the binary's strings); no prompt, no inference.
-  if d=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex doctor --json </dev/null 2>/dev/null) \
-     && [[ "$d" == *'"network.provider_reachability"'* ]]; then
+  # doctor exits non-zero when any unrelated check warns (e.g. no desktop app in a container),
+  # so judge only its provider-reachability result.
+  d=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex doctor --json </dev/null 2>/dev/null || true)
+  if [[ "$d" == *'"network.provider_reachability"'* ]]; then
     reach=$(grep -o '"active provider endpoints are reachable over HTTP"' <<<"$d" || true)
     [[ -n "$reach" ]] && result provider_tls true "doctor: provider reachable over HTTPS, TLS verified" \
       || result provider_tls false "doctor: provider not reachable (see codex doctor --json)"

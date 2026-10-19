@@ -118,3 +118,26 @@ def test_real_smoke_script_calls_the_guard_before_anything_else():
     first = next(i for i, l in enumerate(lines) if l.startswith("require_checkpoint2"))
     assert all("as_relay" not in l and "run_inspected_task" not in l for l in lines[:first])
     assert any("CKPT3" in l and "die" in l for l in lines)  # one run only, recorded root-side
+
+
+def test_install_renders_worker_conf_without_placeholders(tmp_path):
+    """Run install.sh's own sed + placeholder check on the example (regression: a comment held '<tag>')."""
+    lines = (KIT / "install.sh").read_text().splitlines()
+    start = next(i for i, l in enumerate(lines) if l.startswith('sed -e "s/^IMAGE_CODEX_ID='))
+    end = next(i for i, l in enumerate(lines) if "still has placeholders" in l)
+    snippet = "\n".join(lines[start:end + 1]).replace('$(id -u relay)', '997').replace('$(id -g relay)', '981')
+    script = f'''set -euo pipefail
+die() {{ echo "STOPPED: $*" >&2; exit 1; }}
+APP={KIT.parents[1]}; ETC={tmp_path}; CODEX_ID=sha256:{"c" * 64}; FAKE_ID=sha256:{"f" * 64}
+{snippet}
+echo rendered-ok'''
+    r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
+    assert r.returncode == 0 and "rendered-ok" in r.stdout, r.stderr
+    conf = (tmp_path / "worker.conf.new").read_text()
+    body = [l for l in conf.splitlines() if l and not l.startswith("#")]
+    assert "RUN_UID=997" in body and f"IMAGE_CODEX_ID=sha256:{'c' * 64}" in body
+    assert not any("<" in l for l in body)
+    # The real placeholder check still fires on an unfilled value.
+    (tmp_path / "bad").write_text("RUN_UID=<uid of relay>\n")
+    r = subprocess.run(["/bin/bash", "-c", f"grep -v '^#' {tmp_path}/bad | grep -q '<'"])
+    assert r.returncode == 0

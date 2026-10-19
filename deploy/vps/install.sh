@@ -66,7 +66,7 @@ log "6. helper config and firewall config"
 sed -e "s/^IMAGE_CODEX_ID=.*/IMAGE_CODEX_ID=$CODEX_ID/" -e "s/^IMAGE_FAKE_ID=.*/IMAGE_FAKE_ID=$FAKE_ID/" \
     -e "s/^RUN_UID=.*/RUN_UID=$(id -u relay)/" -e "s/^RUN_GID=.*/RUN_GID=$(id -g relay)/" \
     "$APP/deploy/vps/worker.conf.example" > "$ETC/worker.conf.new"
-grep -q '<' "$ETC/worker.conf.new" && die "worker.conf still has placeholders"
+grep -v '^#' "$ETC/worker.conf.new" | grep -q '<' && die "worker.conf still has placeholders"   # comments may contain <...>
 install -m 0644 -o root -g root "$ETC/worker.conf.new" "$ETC/worker.conf" && rm -f "$ETC/worker.conf.new"
 RES=/run/systemd/resolve/resolv.conf; [[ -f $RES ]] || RES=/etc/resolv.conf
 DNS=$(awk '/^nameserver/ && $2 ~ /^[0-9.]+$/ && $2 !~ /^127\./ {print $2}' "$RES" | tr '\n' ' ')
