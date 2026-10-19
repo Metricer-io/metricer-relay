@@ -88,11 +88,19 @@ A release is the exact local Git commit, packaged with `git archive` plus `SHA25
   - the run must succeed;
   - no container may be left running.
 - No provider call for the task itself.
+- On success it writes a root-owned record, `/var/lib/metricer-relay/checkpoints/checkpoint2-fake-validation.passed`. The record fingerprints:
+  - the release;
+  - the helper, firewall script and sudo rule;
+  - `worker.conf`, `firewall.conf` and `relay.codex.toml`;
+  - both pinned image IDs.
 
 **Checkpoint 3: one real synthetic run** (`deploy/vps/real-smoke.sh --one-paid-run`)
 - Readiness again; the same prompt check.
 - **One** Codex run: 300 s cap, no retries, synthetic context only.
-- Refuses to run if a checkpoint 3 run already exists.
+- **Refuses** unless:
+  - the checkpoint 2 record exists, is root-owned and says `passed`;
+  - its fingerprint equals the current deployment. Any change after the fake validation needs checkpoint 2 again.
+- Writes a root-owned `checkpoint3-real-run.started` marker before the run and refuses if one exists, so the paid run happens once.
 - Prints the result, usage, an event summary and the injection check.
 
 **Rollback:** `deploy/vps/uninstall.sh` removes everything install added and keeps `/srv/metricer-relay` (evidence and login). `--purge` removes that folder and the `relay` user too. Production is not touched.

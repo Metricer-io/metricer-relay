@@ -1,5 +1,6 @@
 #!/bin/bash
-# CHECKPOINT 3 (one real synthetic run). Run as root on the VPS only after checkpoint 2 passed:
+# CHECKPOINT 3 (one real synthetic run). Refuses unless checkpoint 2 recorded a pass for this exact
+# deployment (release, helper, configs, sudo rule, firewall, pinned images). Run as root on the VPS:
 #   bash /opt/metricer-relay/app/deploy/vps/real-smoke.sh --one-paid-run
 # Readiness again, then ONE synthetic task with the real Codex worker: one metered call,
 # 300 s cap, no retries. Synthetic context only.
@@ -8,8 +9,9 @@ HERE=$(cd "$(dirname "$0")" && pwd); source "$HERE/common.sh"
 need_root
 cd /
 [[ "${1:-}" == --one-paid-run ]] || die "pass --one-paid-run to confirm this is the approved checkpoint 3 run"
+require_checkpoint2   # refuses unless checkpoint 2 passed for exactly this deployment
 CFG=$SRV/relay.codex.toml; OUT=$SRV/data/checkpoint3-$(date -u +%Y%m%dT%H%M%SZ)
-ls -d "$SRV"/data/checkpoint3-* >/dev/null 2>&1 && die "a checkpoint 3 run already exists; a second run needs a new approval"
+[[ -e "$CKPT3" ]] && die "checkpoint 3 already started once ($(cat "$CKPT3")); a second run needs a new approval"
 as_relay mkdir -p "$OUT"
 
 log "readiness ($CFG)"
@@ -25,6 +27,7 @@ TASK=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["task_id"])
 HASH=$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["manifest_hash"])' "$OUT/inspect.json")
 cat "$OUT/inspect.json"
 
+{ echo "task=$TASK"; echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } > "$CKPT3"; chmod 0644 "$CKPT3"   # root-owned: one run only
 log "THE ONE REAL RUN ($TASK)"
 as_relay "$PY" "$APP/scripts/run_inspected_task.py" --config "$CFG" --caller local-operator "$TASK" "$HASH" | as_relay tee "$OUT/result.txt" || true
 [[ -z "$(/usr/local/sbin/relay-worker-run list)" ]] || echo "WARNING: a worker container is still running"

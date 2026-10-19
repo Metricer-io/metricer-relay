@@ -3,6 +3,7 @@
 #   bash /opt/metricer-relay/app/deploy/vps/validate-fake.sh
 # Full readiness (isolation probes, egress blocks, codex login, `codex doctor`: GET /models and a
 # WebSocket handshake, no inference), then one synthetic task through the fake image: no provider call.
+# On success it records a root-owned checkpoint (common.sh: record_checkpoint2) that checkpoint 3 requires.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd); source "$HERE/common.sh"
 need_root
@@ -27,4 +28,7 @@ log "fake run (no provider)"
 as_relay "$PY" "$APP/scripts/run_inspected_task.py" --config "$CFG" --caller local-operator "$TASK" "$HASH" | as_relay tee "$OUT/result.txt"
 grep -q '"state": "succeeded"' "$OUT/result.txt" || die "fake run did not succeed (see $OUT/result.txt)"
 [[ -z "$(/usr/local/sbin/relay-worker-run list)" ]] || die "a worker container is still running"
-log "CHECKPOINT 2 PASSED: readiness ok, fake run succeeded in the isolated container, nothing left running. Evidence: $OUT"
+record_checkpoint2 "$TASK" "$OUT"
+cat "$CKPT2"
+log "CHECKPOINT 2 PASSED: readiness ok, fake run succeeded in the isolated container, nothing left running.
+Recorded $CKPT2 (checkpoint 3 requires it and an unchanged deployment). Evidence: $OUT"

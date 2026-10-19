@@ -43,3 +43,78 @@ def test_kit_never_references_mac_credentials():
     for f in KIT.iterdir():
         text = f.read_text()
         assert ".metricer-relay/codex-home" not in text and "/Users/" not in text, f.name
+
+
+# --- checkpoint 3 refuses without a recorded, still-matching checkpoint 2 ----------------------
+
+@pytest.fixture
+def kit(tmp_path):
+    """A fake deployment layout plus stub sha256sum/docker, so common.sh's guard runs without root."""
+    import os
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "sha256sum").write_text('#!/bin/sh\nexec shasum -a 256 "$@"\n')
+    (bin_ / "docker").write_text('#!/bin/sh\n[ "$1" = image ] && cat "' + str(tmp_path) + '/image-$5" 2>/dev/null || exit 1\n')
+    for f in bin_.iterdir():
+        f.chmod(0o755)
+    opt, srv, etc = tmp_path / "opt", tmp_path / "srv", tmp_path / "etc"
+    (opt / "releases" / "metricer-relay-20261020-aaaaaaaaaaaa").mkdir(parents=True)
+    (opt / "app").symlink_to(opt / "releases" / "metricer-relay-20261020-aaaaaaaaaaaa")
+    srv.mkdir(); etc.mkdir()
+    (etc / "worker.conf").write_text("IMAGE_CODEX=w:codex\nIMAGE_FAKE=w:fake\n")
+    (etc / "firewall.conf").write_text("DNS_SERVERS=1.2.3.4\n")
+    (srv / "relay.codex.toml").write_text("x")
+    (tmp_path / "image-w:codex").write_text("sha256:" + "c" * 64)
+    (tmp_path / "image-w:fake").write_text("sha256:" + "f" * 64)
+    helper, fw, sudoers = tmp_path / "helper", tmp_path / "fw", tmp_path / "sudoers"
+    for p in (helper, fw, sudoers):
+        p.write_text(p.name)
+    env = {"PATH": f"{bin_}:/usr/bin:/bin", "OPT": str(opt), "SRV": str(srv), "ETC": str(etc),
+           "CKPT_DIR": str(tmp_path / "ckpt"), "CKPT_OWNER_UID": str(os.getuid()),
+           "HELPER_BIN": str(helper), "FIREWALL_BIN": str(fw), "SUDOERS_FILE": str(sudoers)}
+
+    def sh(code):
+        return subprocess.run(["/bin/bash", "-c", f'source "{KIT}/common.sh"; {code}'],
+                              capture_output=True, text=True, env=env)
+    return {"sh": sh, "tmp": tmp_path, "helper": helper, "opt": opt, "etc": etc}
+
+
+def test_real_run_refuses_without_a_passed_fake_validation(kit):
+    r = kit["sh"]("require_checkpoint2")
+    assert r.returncode != 0 and "no successful fake-validation checkpoint" in r.stderr
+    assert kit["sh"]("record_checkpoint2 task_x /evidence").returncode == 0
+    r = kit["sh"]("require_checkpoint2")
+    assert r.returncode == 0 and "checkpoint 2 record ok" in r.stdout, r.stderr
+
+
+@pytest.mark.parametrize("change,needle", [
+    ("helper", "helper_sha256"),
+    ("image", "image_codex"),
+    ("release", "release="),
+    ("status", "does not say passed"),
+    ("perms", "writable by others"),
+])
+def test_real_run_refuses_when_the_deployment_changed(kit, change, needle):
+    assert kit["sh"]("record_checkpoint2 task_x /evidence").returncode == 0
+    rec = kit["tmp"] / "ckpt" / "checkpoint2-fake-validation.passed"
+    if change == "helper":
+        kit["helper"].write_text("modified helper")
+    elif change == "image":
+        (kit["tmp"] / "image-w:codex").write_text("sha256:" + "d" * 64)
+    elif change == "release":
+        (kit["opt"] / "releases" / "metricer-relay-20261021-bbbbbbbbbbbb").mkdir()
+        (kit["opt"] / "app").unlink()
+        (kit["opt"] / "app").symlink_to(kit["opt"] / "releases" / "metricer-relay-20261021-bbbbbbbbbbbb")
+    elif change == "status":
+        rec.write_text(rec.read_text().replace("status=passed", "status=failed"))
+    elif change == "perms":
+        rec.chmod(0o666)
+    r = kit["sh"]("require_checkpoint2")
+    assert r.returncode != 0 and needle in r.stderr, r.stderr
+
+
+def test_real_smoke_script_calls_the_guard_before_anything_else():
+    lines = (KIT / "real-smoke.sh").read_text().splitlines()
+    first = next(i for i, l in enumerate(lines) if l.startswith("require_checkpoint2"))
+    assert all("as_relay" not in l and "run_inspected_task" not in l for l in lines[:first])
+    assert any("CKPT3" in l and "die" in l for l in lines)  # one run only, recorded root-side

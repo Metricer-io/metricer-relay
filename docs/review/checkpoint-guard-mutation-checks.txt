@@ -1,0 +1,5 @@
+CAUGHT  guard not called: 1 failed, 17 passed in 3.99s
+CAUGHT  fingerprint not compared: 3 failed, 15 passed in 4.49s
+CAUGHT  status not checked: 1 failed, 17 passed in 4.62s
+CAUGHT  ownership not checked: 1 failed, 17 passed in 4.53s
+CAUGHT  images not in fingerprint: 1 failed, 17 passed in 4.17s
