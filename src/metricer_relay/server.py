@@ -99,6 +99,10 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         auth = HashedTokenVerifier(cfg.token_file)
 
     mcp = FastMCP("metricer-relay", instructions=INSTRUCTIONS, auth=auth, lifespan=lifespan, mask_error_details=True)
+    import os
+    from .discovery_log import DiscoveryLog, window
+    if http_auth and (until := window(os.environ)):
+        mcp.add_middleware(DiscoveryLog(until))
 
     def svc() -> TaskService:
         return holder["svc"]
