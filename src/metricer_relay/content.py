@@ -100,7 +100,7 @@ class JPCopy(BaseDraft):
         if self.status == "blocked":
             if any((self.hooks, self.sublines, self.ctas, self.visual_ideas, self.slide_outline, self.captions, self.hashtag_sets)):
                 raise ValueError("blocked copy must contain no draft content")
-            if self.recommended_first_test.hook_id or self.recommended_first_test.rationale:
+            if self.recommended_first_test.hook_id:  # the rationale may explain why nothing is recommended
                 raise ValueError("blocked copy must contain no test recommendation")
             return self
         if self.recommended_first_test.hook_id not in {x.id for x in self.hooks} or not self.recommended_first_test.rationale.strip():
@@ -216,6 +216,27 @@ class JameStory(BaseDraft):
 MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory}
 
 
+def _models(cls):
+    for sub in cls.__subclasses__():
+        yield sub
+        yield from _models(sub)
+
+
+FIELD_NAMES = frozenset(name for m in _models(Strict) for name in m.model_fields)
+
+
+def _safe_errors(e: ValidationError) -> str:
+    """Field paths and rule names only. Unknown keys and pydantic's message text can carry submitted
+    values, so paths keep only indexes and declared field names, and rules are pydantic's fixed error
+    type or one of this module's constant validator messages."""
+    found = []
+    for x in e.errors(include_url=False, include_input=False, include_context=False):
+        path = ".".join(str(p) if isinstance(p, int) or p in FIELD_NAMES else "<unexpected>" for p in x["loc"])
+        rule = x["msg"].removeprefix("Value error, ") if x["type"] == "value_error" else x["type"]
+        found.append(f"{path or '<root>'}: {rule}")
+    return "; ".join(dict.fromkeys(found))
+
+
 def schema(contract: str) -> dict:
     return MODELS[contract].model_json_schema()
 
@@ -225,8 +246,8 @@ def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str)
         raise ValueError("missing or oversized content output")
     try:
         obj = MODELS[contract].model_validate_json(raw)
-    except ValidationError:
-        raise ValueError(f"output does not match {contract}") from None
+    except ValidationError as e:
+        raise ValueError(f"output does not match {contract}: {_safe_errors(e)}"[:400]) from None
     if isinstance(obj, JPCopy) and any(h.claim_source and h.claim_source not in selected_ids for h in obj.hooks):
         raise ValueError("hook claim_source must be a selected source ID or empty for no factual claim")
     if set(obj.approved_source_references) - set(selected_ids):

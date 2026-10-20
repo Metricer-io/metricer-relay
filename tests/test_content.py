@@ -89,6 +89,13 @@ def test_missing_inputs_can_block_without_inventing_copy(role):
         for name in ('image_lines','captions','facts_used'): obj[name] = []
         obj['story_id'] = ''; obj['photo_asset_id'] = ''; obj['signature_asset_id'] = ''
     validate_output(json.dumps(obj).encode(), ['facts'], 100_000, ROLE_CONTRACTS[role])
+    if role == 'jp':
+        obj['recommended_first_test']['rationale'] = 'No first test: the approved hashtag bank was not supplied.'
+        validate_output(json.dumps(obj).encode(), ['facts'], 100_000, 'jp_copy_v1')
+        for name, value in (('recommended_first_test', {'hook_id': 'H1', 'rationale': 'x'}),
+                            ('hooks', fake_draft('jp', ['facts'])['hooks'])):
+            with pytest.raises(ContractViolation, match='blocked copy must contain no'):
+                validate_output(json.dumps({**obj, name: value}).encode(), ['facts'], 100_000, 'jp_copy_v1')
     obj['missing_inputs'] = []
     with pytest.raises(ContractViolation):
         validate_output(json.dumps(obj).encode(), ['facts'], 100_000, ROLE_CONTRACTS[role])
@@ -103,6 +110,33 @@ def test_hook_test_fields_and_selected_claim_sources():
         if change == 'bad-first-test': bad['recommended_first_test']['hook_id'] = 'H9'
         with pytest.raises(ContractViolation):
             validate_output(json.dumps(bad).encode(), ['facts'], 100_000, 'jp_copy_v1')
+
+
+def test_contract_mismatch_names_the_field_and_rule_without_input_values():
+    data = fake_draft('jp', ['facts'])
+    data['hooks'][0]['variant_type'] = 'PRIVATE-CANARY-VALUE'
+    data['hooks'][1]['PRIVATE_CANARY_KEY'] = 'x'
+    with pytest.raises(ContractViolation) as e:
+        validate_output(json.dumps(data).encode(), ['facts'], 100_000, 'jp_copy_v1')
+    assert str(e.value) == ('output does not match jp_copy_v1: hooks.0.variant_type: literal_error; '
+                            'hooks.1.<unexpected>: extra_forbidden')
+    assert 'CANARY' not in str(e.value)
+    blocked = fake_draft('jp', ['facts'])
+    blocked['status'] = 'blocked'
+    with pytest.raises(ContractViolation) as e:
+        validate_output(json.dumps(blocked).encode(), ['facts'], 100_000, 'jp_copy_v1')
+    assert str(e.value) == 'output does not match jp_copy_v1: <root>: blocked copy must contain no draft content'
+
+
+def test_contract_validator_messages_are_constant_text():
+    """Model validator messages reach callers, so none may be built from submitted values."""
+    import ast
+    tree = ast.parse((ROOT/'src/metricer_relay/content.py').read_text())
+    raises = [n for c in tree.body if isinstance(c, ast.ClassDef) for n in ast.walk(c) if isinstance(n, ast.Raise)]
+    assert raises
+    for r in raises:
+        assert (isinstance(r.exc, ast.Call) and getattr(r.exc.func, 'id', None) == 'ValueError'
+                and len(r.exc.args) == 1 and isinstance(r.exc.args[0], ast.Constant)), ast.unparse(r)
 
 
 def test_story_fixed_hashtags_one_line_and_layout():
