@@ -119,6 +119,7 @@ class ImageJobs:
         design,dh=self.source_draft(design_job_id,caller)
         if slide_index>=len(design.slides):raise ValueError('slide_index exceeds the design brief')
         slide=design.slides[slide_index].model_dump()
+        if slide.get('visual') is None:slide.pop('visual',None)  # Historical manifests retain their shape.
         if slide.get('layout','p3-header')=='p3-header':
             # Keep the original request shape so existing briefs freeze the same manifest as before.
             slide.pop('layout',None);slide.pop('diagram',None)
@@ -145,7 +146,10 @@ class ImageJobs:
         b=json.loads(row['body'])
         return {'image_id':row['id'],'state':row['state'],'manifest_hash':row['manifest_hash'],
                 'selected_text':rendered_text(b['slide']),'slide_index':b['slide_index'],
-                'model':b['model'],'images':1,'timeout_s':300,'review_status':'draft only; no publishing',
+                'model':None if b['slide'].get('layout','p3-header')=='p3-header' else b['model'],
+                'images':1,'model_invoked':b['slide'].get('layout','p3-header')!='p3-header',
+                'execution_mode':'local-compositor' if b['slide'].get('layout','p3-header')=='p3-header' else 'provider-and-compositor',
+                'timeout_s':300,'review_status':'draft only; no publishing',
                 'next_step':'review the selected copy, then call start_image_request with manifest_hash'}
 
     def start(self,*,image_id,manifest_hash,caller):

@@ -92,6 +92,10 @@ def build_content_prompt(task: dict, contexts: list[LoadedContext], synthetic: b
         "Never invent claims, credentials, links, assets or personal events. Record missing inputs. No em dashes.\n",
         "If critical inputs are missing, use status=blocked, list missing_inputs and return empty content arrays rather than invented filler.\n",
         "Task-specific approved constraints win over reusable examples. Company facts and approved copy must come from DATA.\n",
+        ("For Gary visual briefs: p3-illustrated is the illustration route. Choose single, comparison, flow or grid from the selected visual idea; "
+         "visual.items holds exact selected labels and captions plus text-free art_direction. Label/caption words must be from the selected copy; "
+         "report missing inputs rather than inventing them. Use p3-header only for explicitly selected text-and-waves slides. "
+         "Use p3-labelled-steps only for the existing three-step diagram. Other layouts have visual=null.\n") if role=="garyvee" else "",
         f"Return one JSON object matching {task['output_contract']}. review_notice must be exactly: {NOTICE}\n",
         f"approved_source_references may cite only: {', '.join(refs)}\n",
         "SYNTHETIC fixture: plumbing only, not company knowledge.\n" if synthetic else "",
