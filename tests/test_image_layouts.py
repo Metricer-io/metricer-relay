@@ -138,8 +138,12 @@ def test_labelled_render_exact_text_fonts_dimensions_and_new_candidate(tmp_path)
     meta = render.render(png(), slide, assets, tmp_path / 'candidate.png')
     assert meta['selected_text'] == render.rendered_text(slide) and meta['fallback_glyphs'] == ['₹']
     for aid in ('asset.font.sinar-bold', 'asset.font.sinar-regular', 'asset.font.sinar-semibold',
-                'asset.font.sinar-medium', 'asset.font.inter-variable'):
+                'asset.font.inter-variable'):
         assert meta['font_sha256'][aid] == assets.entries[aid]['sha256']
+    assert meta['font_weights'] == {'heading': 'bold', 'description': 'regular', 'pill': 'semibold',
+                                    'step': 'bold', 'cta': 'bold'}
+    assert meta['background_centre_bridged'] is False
+    assert ' '.join(meta['heading_lines']) == slide['heading']  # frozen heading drawn as selected
     assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
     assert meta['sha256'] == hashlib.sha256((tmp_path / 'candidate.png').read_bytes()).hexdigest()
     with Image.open(tmp_path / 'candidate.png') as image:
@@ -162,10 +166,10 @@ def test_labelled_render_refuses_to_clip_instead_of_rewriting(tmp_path):
 def test_missing_or_changed_layout_font_fails_before_drawing(tmp_path):
     registry = private_assets()
     entries = json.loads(registry.read_text())['assets']
-    copy = Assets(registry.parent.resolve(), {k: v for k, v in entries.items() if k != 'asset.font.sinar-medium'})
-    with pytest.raises(CompositionError, match='asset.font.sinar-medium'):
+    copy = Assets(registry.parent.resolve(), {k: v for k, v in entries.items() if k != 'asset.font.sinar-semibold'})
+    with pytest.raises(CompositionError, match='asset.font.sinar-semibold'):
         render.render(png(), dict(STEPS), copy, tmp_path / 'missing.png')
-    changed = Assets(registry.parent.resolve(), {**entries, 'asset.font.sinar-medium': {**entries['asset.font.sinar-medium'], 'sha256': '0' * 64}})
+    changed = Assets(registry.parent.resolve(), {**entries, 'asset.font.sinar-semibold': {**entries['asset.font.sinar-semibold'], 'sha256': '0' * 64}})
     with pytest.raises(CompositionError, match='checksum'):
         render.render(png(), dict(STEPS), changed, tmp_path / 'changed.png')
     assert not list(tmp_path.glob('*.png'))
@@ -244,10 +248,41 @@ def test_met_is_alpha_composited_unaltered_and_opaque_ground_is_reported(tmp_pat
     with Image.open(tmp_path / 'transparent.png') as image:
         # 300 -> 150 px at x=862, y=40: the transparent ground leaves the background
         # untouched and the opaque artwork keeps its exact colour.
-        assert image.getpixel((862 + 5, 45)) == (250, 250, 251)
+        assert image.getpixel((862 + 5, 45)) == (253, 253, 254)
         assert image.getpixel((862 + 50, 40 + 50)) == (99, 91, 255)
     opaque = synthetic_mascot_assets(tmp_path / 'o', Image.new('RGB', (300, 300), (254, 254, 254)))
     meta = render.render(png(), dict(STEPS), opaque, tmp_path / 'opaque.png')
     assert meta['mascot_alpha'] == 'opaque' and 'opaque background' in meta['review_warnings'][0]
     with Image.open(tmp_path / 'opaque.png') as image:
         assert image.getpixel((862 + 5, 45)) == (254, 254, 254)
+
+
+def test_dark_generated_waves_are_recoloured_into_the_light_palette():
+    from PIL import Image, ImageDraw
+    scene = Image.new('RGB', (1080, 1350), '#FEFBF6'); draw = ImageDraw.Draw(scene)
+    for i, y in enumerate(range(700, 1350, 60)):
+        draw.ellipse((-300, y, 1380, y + 400), outline=('#53497F', '#958CE1', '#D5C4ED')[i % 3], width=40)
+    out = render._lavender_waves(scene)
+    lightest = tuple(min(c) for c in zip(*[out.getpixel((x, y)) for x in range(0, 1080, 7) for y in range(0, 1350, 7)]))
+    assert all(actual >= floor for actual, floor in zip(lightest, (0xE0, 0xDB, 0xFD)))
+    assert out.getpixel((540, 20)) == (0xFD, 0xFD, 0xFE) and out.getpixel((540, 1349)) == (0xFE, 0xFE, 0xFE)
+    band = min(out.getpixel((x, int(1350 * render.WAVE_DEEP_AT)))[0] for x in range(0, 1080, 3))
+    upper = min(out.getpixel((x, 760))[0] for x in range(0, 1080, 3))
+    assert band < upper  # only the band around 75% down reaches the deep tone
+
+
+def test_centre_fill_distinguishes_waves_from_an_occluded_feature():
+    from PIL import Image, ImageDraw
+
+    # Curved, low-contrast waves should retain their continuity through the card column.
+    waves = Image.new('RGB', (1080, 1350), '#FDFDFE')
+    draw = ImageDraw.Draw(waves)
+    draw.ellipse((-900, 650, 1700, 2100), fill='#E0DBFD')
+    draw.ellipse((-700, 850, 1900, 2200), fill='#F3F1FE')
+    assert render._centre_feature(waves, 300, 780) is False
+
+    # A high-contrast central illustration needs the legacy fill, rather than being
+    # left half-visible behind the deterministic cards.
+    feature = waves.copy()
+    ImageDraw.Draw(feature).rounded_rectangle((400, 450, 680, 1300), radius=30, fill='#302060')
+    assert render._centre_feature(feature, 300, 780) is True
