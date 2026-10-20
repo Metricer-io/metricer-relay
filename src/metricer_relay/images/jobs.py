@@ -40,15 +40,17 @@ def policy(path: Path, *, allow_expired=False):
     required={'version','caller','expires_at','model','max_runs_total','max_runs_per_day',
               'endpoint_uid','dispatcher_uid','asset_registry','asset_registry_sha256','asset_ids',
               'queue_dir','result_dir','state_dir','provider_sha256','renderer_sha256'}
-    if not isinstance(p,dict) or set(p)!=required or p['version']!=1:
+    if not isinstance(p,dict) or set(p)!=required or type(p['version']) is not int or p['version'] not in (1,2):
         raise ValueError('invalid image policy')
     if not re.fullmatch(r'oauth:[A-Za-z0-9._-]{8,128}',p['caller']) or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}',p['model']):
         raise ValueError('image policy must pin an OAuth caller and model')
-    for k in ('endpoint_uid','dispatcher_uid','max_runs_total','max_runs_per_day','expires_at'):
+    for k in ('endpoint_uid','dispatcher_uid'):
         if isinstance(p[k],bool) or not isinstance(p[k],int) or p[k]<=0:
             raise ValueError('invalid image policy bound')
-    if p['endpoint_uid']==p['dispatcher_uid'] or not 1<=p['max_runs_per_day']<=p['max_runs_total']<=30:
-        raise ValueError('invalid image allowance or worker identity')
+    if p['endpoint_uid']==p['dispatcher_uid']:
+        raise ValueError('invalid image worker identity')
+    from ..usage_policy import validate_usage
+    validate_usage(p, legacy_ceiling=30, allow_expired=allow_expired)
     for k in ('asset_registry','queue_dir','result_dir','state_dir'):
         if not isinstance(p[k],str) or not Path(p[k]).is_absolute():
             raise ValueError('image storage paths must be absolute root-policy values')
@@ -56,7 +58,6 @@ def policy(path: Path, *, allow_expired=False):
         raise ValueError('missing reviewed image asset catalog')
     for k in ('asset_registry_sha256','provider_sha256','renderer_sha256'):
         if not isinstance(p[k],str) or not HASH_RE.fullmatch(p[k]):raise ValueError('invalid image policy hash')
-    if not allow_expired and time.time()>=p['expires_at']:raise ValueError('image policy expired')
     return p,digest(raw)
 
 

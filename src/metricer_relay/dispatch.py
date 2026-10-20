@@ -13,6 +13,9 @@ Policy file (root-owned, not writable by others), e.g. /etc/metricer-relay/conte
    "endpoint_uid": <relay-it uid>, "dispatcher_uid": <relay uid>,
    "package": {"id": "...", "version": "...", "status": "approved"},
    "roles": {"jp": {"context": [{"id": "...", "type": "instruction", "sha256": "<64 hex>", "chars": 1234}, ...]}, ...}}
+
+Production policies use version 2 and may set expires_at/max_runs_total/max_runs_per_day
+to null to remove Relay's temporary usage gates. All other policy checks still apply.
 """
 from __future__ import annotations
 
@@ -92,8 +95,8 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
     _trusted_dirs(path.parent, OWNER_UID)
     raw = _owned_file(path, OWNER_UID, MAX_POLICY)
     p = json.loads(raw)
-    if not isinstance(p, dict) or p.get("version") != 1:
-        raise ValueError("content dispatch policy must be a version 1 object")
+    if not isinstance(p, dict) or type(p.get("version")) is not int or p["version"] not in (1, 2):
+        raise ValueError("content dispatch policy must be a version 1 or 2 object")
     if set(p) != {"version", "caller", "codex_model", "expires_at", "max_runs_total", "max_runs_per_day",
                   "endpoint_uid", "dispatcher_uid", "package", "roles"}:
         raise ValueError("content dispatch policy has missing or unknown keys")
@@ -101,11 +104,11 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
         raise ValueError("policy caller must be one OAuth client (oauth:<client_id>)")
     if not isinstance(p["codex_model"], str) or not MODEL_RE.fullmatch(p["codex_model"]):
         raise ValueError("policy codex_model must be a pinned model name")
-    for k in ("expires_at", "max_runs_total", "max_runs_per_day", "endpoint_uid", "dispatcher_uid"):
+    for k in ("endpoint_uid", "dispatcher_uid"):
         if isinstance(p[k], bool) or not isinstance(p[k], (int, float)) or p[k] < 0:
             raise ValueError(f"policy {k} must be a non-negative number")
-    if not (1 <= p["max_runs_per_day"] <= p["max_runs_total"] <= 50):
-        raise ValueError("policy allowance must satisfy 1 <= max_runs_per_day <= max_runs_total <= 50")
+    from .usage_policy import validate_usage
+    validate_usage(p, legacy_ceiling=50, now=now)
     if p["endpoint_uid"] == p["dispatcher_uid"] or 0 in (p["endpoint_uid"], p["dispatcher_uid"]):
         raise ValueError("endpoint and dispatcher must be different non-root accounts")
     pkg = p["package"]
@@ -133,8 +136,6 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
             raise ValueError(f"policy role {role} has no instruction")
         if sum(c["chars"] for c in ctx) > 16_000:
             raise ValueError(f"policy role {role} exceeds the 16,000-character context limit")
-    if (now if now is not None else time.time()) >= p["expires_at"]:
-        raise ValueError("content dispatch policy has expired")
     return Policy(raw=p, sha256=sha256(raw))
 
 

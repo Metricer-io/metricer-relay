@@ -55,10 +55,16 @@ class ImageDispatcher:
             if layout!='p3-header' and any(a not in assets.entries for a in render.LAYOUT_ASSETS[layout]):raise ValueError('original asset missing')
             if any(not isinstance(slide[k],str) or len(slide[k])>2000 for k in ('heading','description','cta','visual_direction')):raise ValueError('invalid slide text')
             launched=state/'launched';launched.mkdir(mode=0o700,exist_ok=True)
-            timestamps=[float(x.read_text()) for x in launched.glob('task_*')]
-            today=time.strftime('%Y-%m-%d',time.gmtime())
-            if len(timestamps)>=p['max_runs_total'] or sum(time.strftime('%Y-%m-%d',time.gmtime(t))==today for t in timestamps)>=p['max_runs_per_day']:
-                raise ValueError('included-usage run allowance exhausted; no automatic retry')
+            from ..usage_policy import allowance_problem, has_run_cap
+            if has_run_cap(p):
+                timestamps=[]
+                for x in launched.glob('task_*'):
+                    try: timestamps.append(float(x.read_text()))
+                    except (OSError,ValueError): timestamps.append(float('inf'))
+                today=time.strftime('%Y-%m-%d',time.gmtime())
+                used_today=sum(t==float('inf') or time.strftime('%Y-%m-%d',time.gmtime(t))==today for t in timestamps)
+                problem=allowance_problem(p,len(timestamps),used_today)
+                if problem:raise ValueError('Relay image '+problem+'; no automatic retry')
             provider.require_provider_egress(self.cfg.container_helper_conf)
             ws=self.cfg.data_dir/'tasks'/iid;ws.mkdir(mode=0o700)
             (ws/'out').mkdir(mode=0o700);(ws/'assets').mkdir(mode=0o700)
