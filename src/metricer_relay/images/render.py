@@ -741,7 +741,7 @@ def compose_illustrated(background,slide,assets,destination):
     regions=illustration_regions(slide);grid=slide['visual']['arrangement']=='grid';planned=[]
     for i,(item,region) in enumerate(zip(slide['visual']['items'],regions)):
         x,y,width=region['text_column'];label_size=32 if grid else (40 if len(regions)==1 else 34)
-        labels=typography.wrap(item['label'],'bold',label_size,width)
+        labels=typography.wrap(item['label'],'bold',label_size,width) if item['label'] else []
         captions=typography.wrap(item['caption'],'regular',28,width) if item['caption'] else []
         if len(labels)>2 or len(captions)>2:raise CompositionError('illustration label or caption does not fit its card','layout_fit')
         caption_y=region['card_xywh'][1]+(166 if grid else 384)
@@ -769,6 +769,11 @@ def compose_illustrated(background,slide,assets,destination):
         labels,captions,label_size,caption_y=plan;tx,ty,_=region['text_column']
         for j,line in enumerate(labels):typography.draw(draw,(tx,ty+j*(label_size+6)),line,'bold',label_size,'#07080D',f'visual_label_{i+1}')
         for j,line in enumerate(captions):typography.draw(draw,(tx,caption_y+j*34),line,'regular',28,'#737786',f'visual_caption_{i+1}')
+    if slide['visual']['arrangement']=='flow':
+        for first,second in zip(regions,regions[1:]):
+            x0=first['card_xywh'][0]+first['card_xywh'][2]+2;x1=second['card_xywh'][0]-2;y=first['card_xywh'][1]+134
+            draw.line((x0,y,x1,y),fill='#635BFF',width=3)
+            draw.polygon([(x1,y),(x1-5,y-5),(x1-5,y+5)],fill='#635BFF')
     with Image.open(io.BytesIO(assets.bytes('asset.mascot.met'))) as met:
         met=met.convert('RGBA');met.thumbnail((172,172),Image.Resampling.LANCZOS);box=met.getbbox()
         if box is None:raise CompositionError('original Met has no visible pixels','missing_asset')
@@ -789,6 +794,7 @@ def compose_illustrated(background,slide,assets,destination):
     metadata={'width':1080,'height':1350,'format':'PNG','review_status':'draft','layout':'p3-illustrated',
               'selected_text':rendered_text(slide),'heading_lines':lines,'description_lines':body,
               'visual':{'arrangement':slide['visual']['arrangement'],'regions':regions,
+                        'connectors':len(regions)-1 if slide['visual']['arrangement']=='flow' else 0,
                         'artwork_review':'human visual review required; no OCR verification claimed'},
               'fallback_glyphs':sorted(typography.fallback_glyphs),'mascot_alpha':alpha,
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],

@@ -142,14 +142,14 @@ class DesignDiagram(Strict):
 
 class VisualItem(Strict):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
-    label: Annotated[str, StringConstraints(min_length=1, max_length=80)] = Field(description="Exact selected on-image label; compositor draws it in Sinar. No invented claims.")
+    label: Annotated[str, StringConstraints(max_length=80)] = Field(description="Exact selected on-image label, or empty string for unlabeled artwork; compositor draws selected words in Sinar. No invented claims.")
     caption: Annotated[str, StringConstraints(max_length=120)] = Field(description="Exact selected card caption, or empty string. Never add claims to fill space.")
     art_direction: Annotated[str, StringConstraints(min_length=1, max_length=1200)] = Field(description="Text-free conceptual illustration for this item. Describe objects/actions; no lettering, logos, metrics or unapproved proof.")
 
 
     @model_validator(mode="after")
     def selected_words(self):
-        if not self.label.strip() or not self.art_direction.strip() or (self.caption and not self.caption.strip()):
+        if (self.label and not self.label.strip()) or not self.art_direction.strip() or (self.caption and not self.caption.strip()):
             raise ValueError("visual labels and art directions must contain words; absent captions must be empty")
         return self
 
