@@ -93,12 +93,12 @@ class ImageDispatcher:
                 used_today=sum(t==float('inf') or time.strftime('%Y-%m-%d',time.gmtime(t))==today for t in timestamps)
                 problem=allowance_problem(p,len(timestamps),used_today)
                 if problem:raise PolicyMismatch('Relay image '+problem+'; no automatic retry')
-            provider.require_provider_egress(self.cfg.container_helper_conf)
+            if layout!='p3-header':provider.require_provider_egress(self.cfg.container_helper_conf)
             ws=self.cfg.data_dir/'tasks'/iid;ws.mkdir(mode=0o700)
             (ws/'out').mkdir(mode=0o700);(ws/'assets').mkdir(mode=0o700)
             # Generation inputs are recorded apart from the compositor's assets: the provider sees only these.
             refid='asset.ref.p3-v4-approved';refs=[];style_reference=None
-            if refid in assets.entries:
+            if layout!='p3-header' and refid in assets.entries:
                 ref=assets.bytes(refid);(ws/'assets'/'style.png').write_bytes(ref);refs=['/work/assets/style.png']
                 style_reference={'asset_id':refid,'sha256':jobs.digest(ref),'bytes':len(ref),
                                  'verified':'registry hash checked on read, before staging'}
@@ -115,13 +115,18 @@ class ImageDispatcher:
             blank=io.BytesIO();Image.new('RGB',(8,8),'#FAFAFB').save(blank,format='PNG')
             render.render(blank.getvalue(),slide,assets,ws/'out'/'layout-preflight.png')
             jobs.write_new(launched/iid,str(time.time()).encode())
-            background,evidence=await provider.run_image_turn(self.cfg.container_helper,self.cfg.container_helper_conf,iid,p['model'],prompt,refs,timeout=300)
-            # Keep the generated background privately (dispatcher only), so a render can be re-checked later.
-            keep_background(out,background)
+            local_header=layout=='p3-header'
+            if local_header:
+                background=b''
+                evidence={'mode':'local-compositor','model_invoked':False,
+                          'usage':{'input_tokens':0,'output_tokens':0,'total_tokens':0}}
+            else:
+                background,evidence=await provider.run_image_turn(self.cfg.container_helper,self.cfg.container_helper_conf,iid,p['model'],prompt,refs,timeout=300)
+                keep_background(out,background)
             meta=render.render(background,slide,assets,out/'image.png')
             os.chmod(out/'image.png',0o640)
             result.update(state='succeeded',image_sha256=meta['sha256'],width=1080,height=1350,
-                          selected_text=render.rendered_text(slide),model=p['model'],
+                          selected_text=render.rendered_text(slide),model=None if local_header else p['model'],
                           usage=evidence['usage'],provider_evidence=evidence,composition=meta,review_status='draft for Jame review; not published')
             result['report']={'report_version':render.REPORT_VERSION,
                               'image':{'image_id':iid,'sha256':meta['sha256'],'bytes':(out/'image.png').stat().st_size,
@@ -131,8 +136,10 @@ class ImageDispatcher:
                                           'image_policy_sha256':ph,'asset_registry_sha256':p['asset_registry_sha256']},
                               'source':{'design_job_id':req['design_job_id'],'design_sha256':req['design_sha256'],
                                         'slide_index':req['slide_index'],'manifest_hash':req['manifest_hash']},
+                              'execution':{'mode':'local-compositor' if local_header else 'provider-and-compositor',
+                                           'model_invoked':not local_header},
                               'generation_inputs':{'style_reference':style_reference,'reference_images_supplied':len(refs)},
-                              'generated_background':{'sha256':evidence.get('image_sha256'),'retained_privately':True},
+                              'generated_background':{'sha256':evidence.get('image_sha256'),'retained_privately':not local_header},
                               'review_status':'draft for Jame review; not published'}
             if meta.get('review_warnings'):result['review_warnings']=meta['review_warnings']
         except Exception as e:
