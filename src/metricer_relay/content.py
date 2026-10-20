@@ -123,7 +123,7 @@ class JPCopy(BaseDraft):
 
 
 Label = Annotated[str, StringConstraints(min_length=1, max_length=40, strip_whitespace=True)]
-LAYOUTS = ("p3-header", "p3-labelled-steps")
+LAYOUTS = ("p3-header", "p3-labelled-steps", "p3-illustrated")
 
 
 def _all_required(schema: dict):
@@ -140,6 +140,32 @@ class DesignDiagram(Strict):
                                         description="Exact ordered step labels, one per card, rendered verbatim.")]
 
 
+class VisualItem(Strict):
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
+    label: Annotated[str, StringConstraints(min_length=1, max_length=80)] = Field(description="Exact selected on-image label; compositor draws it in Sinar. No invented claims.")
+    caption: Annotated[str, StringConstraints(max_length=120)] = Field(description="Exact selected card caption, or empty string. Never add claims to fill space.")
+    art_direction: Annotated[str, StringConstraints(min_length=1, max_length=1200)] = Field(description="Text-free conceptual illustration for this item. Describe objects/actions; no lettering, logos, metrics or unapproved proof.")
+
+
+    @model_validator(mode="after")
+    def selected_words(self):
+        if not self.label.strip() or not self.art_direction.strip() or (self.caption and not self.caption.strip()):
+            raise ValueError("visual labels and art directions must contain words; absent captions must be empty")
+        return self
+
+
+class DesignVisual(Strict):
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
+    arrangement: Literal["single", "comparison", "flow", "grid"] = Field(description="Single illustration, two comparison cards, 3-4 process cards, or four illustrated cards in a 2x2 grid.")
+    items: Annotated[list[VisualItem], Field(min_length=1, max_length=4)]
+
+    @model_validator(mode="after")
+    def item_count(self):
+        if len(self.items) not in {"single":(1,), "comparison":(2,), "flow":(3,4), "grid":(4,)}[self.arrangement]:
+            raise ValueError("visual arrangement and item count disagree")
+        return self
+
+
 class DesignSlide(Strict):
     model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
     heading: Line
@@ -147,14 +173,19 @@ class DesignSlide(Strict):
     cta: str
     visual_direction: Text
     required_asset_ids: Annotated[list[Line], Field(max_length=20)]
-    layout: Literal[LAYOUTS] = Field("p3-header", description="p3-header: copy over the generated scene. "
-                                     "p3-labelled-steps: copy plus a pill and three labelled step cards from diagram.")
-    diagram: DesignDiagram | None = Field(None, description="Required for p3-labelled-steps; null for p3-header.")
+    layout: Literal[LAYOUTS] = Field("p3-header", description="p3-header: text plus code-drawn waves only. "
+                                     "p3-labelled-steps: three structured step cards. "
+                                     "p3-illustrated: use for selected illustration, comparison, process or icon-card ideas; artwork is generated, all text and Met composited.")
+    diagram: DesignDiagram | None = Field(None, description="Required for p3-labelled-steps; null for all other layouts.")
+
+    visual: DesignVisual | None = Field(None, description="Required only for p3-illustrated; null for other layouts. Copy selected labels/captions exactly. Use art_direction for creative artwork only.")
 
     @model_validator(mode="after")
     def layout_fields(self):
         if (self.layout == "p3-labelled-steps") != (self.diagram is not None):
             raise ValueError("p3-labelled-steps requires a diagram; p3-header must have none")
+        if (self.layout == "p3-illustrated") != (self.visual is not None):
+            raise ValueError("p3-illustrated requires visual; other layouts must have none")
         return self
 
 

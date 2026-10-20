@@ -43,7 +43,7 @@ def png(colour='#FAFAFB', size=(1122, 1402)):
 
 def test_existing_briefs_without_layout_fields_still_validate():
     slide = DesignSlide.model_validate(LEGACY)
-    assert slide.layout == 'p3-header' and slide.diagram is None
+    assert slide.layout == 'p3-header' and slide.diagram is None and slide.visual is None
 
 
 def test_labelled_layout_requires_complete_structured_diagram():
@@ -62,7 +62,7 @@ def test_labelled_layout_requires_complete_structured_diagram():
 
 def test_structured_output_schema_lists_every_field_without_defaults():
     defs = schema('gary_design_brief_v1')['$defs']
-    for name in ('DesignSlide', 'DesignDiagram'):
+    for name in ('DesignSlide', 'DesignDiagram', 'DesignVisual', 'VisualItem'):
         assert defs[name]['required'] == list(defs[name]['properties'])
         assert not any('default' in p for p in defs[name]['properties'].values())
 
