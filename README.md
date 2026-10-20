@@ -184,3 +184,10 @@ Verified without any model call: the flags parse, the `init` tool list is `["Str
 1. **Local probe, no exposure.** Run `serve --http` and create a token with `add-token grokbot`. Tim/Jame adds a custom MCP server in Grok Bot: URL `http://127.0.0.1:8765/mcp`, header `Authorization: Bearer <token>`. Then call `inspect_context` on a synthetic task (no worker launch). If the call appears in Relay's log, local reachability is proven.
 2. **If the probe fails** because the calls come from the cloud, Relay needs a host reachable from Grok Bot's infrastructure. That means HTTPS with OAuth, like `mcp.metricer.io`, which is outside this milestone. That is a separate decision for Jame: the host, the OAuth issuer, an IP allowlist if xAI/Anysphere publish their ranges, and no public tunnel in the meantime.
 3. Connectivity counts as proven only after an authenticated `submit_task → inspect_context → start_job → get_result` round trip from Grok Bot.
+
+## Content-agent draft routes
+
+The feature branch adds Codex text contracts for JP social copy, GaryVee design
+briefs and Jame personal stories. See [content-agent setup](docs/content-agents.md).
+These are draft routes for review, not a deployed browser replacement. Image
+generation, private-context approval and a public real-worker route are separate.

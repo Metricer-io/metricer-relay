@@ -22,7 +22,7 @@ APPROVALS = ("approved", "unreviewed", "synthetic")
 # Package-level state. A real (non-synthetic) package can be inspected while "draft"
 # but only an "approved" package can be run. A missing status means "draft".
 PACKAGE_STATUSES = ("draft", "approved")
-ROLES = ("russell", "jp")  # roles a registry may name; only russell can run in this version
+ROLES = ("russell", "jp", "garyvee", "jame-preneur")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 

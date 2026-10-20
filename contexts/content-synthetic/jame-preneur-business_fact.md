@@ -1,0 +1,1 @@
+SYNTHETIC fixture, not real company knowledge. Selected heading: Selected synthetic heading. Selected description: Selected synthetic description. A synthetic author paused to review a draft; no real person, product, result, purchase or photo is represented.

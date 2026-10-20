@@ -87,7 +87,28 @@ class ContractViolation(ValueError):
     pass
 
 
-def validate_output(raw: bytes, selected_ids: list[str], max_bytes: int) -> RussellStrategy:
+def schema_for(contract: str) -> dict:
+    if contract == CONTRACT_ID:
+        return JSON_SCHEMA
+    from .content import schema
+    return schema(contract)
+
+
+def schema_bytes(contract: str) -> bytes:
+    return json.dumps(schema_for(contract), indent=2, sort_keys=True).encode("utf-8")
+
+
+def validate_output(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str = CONTRACT_ID):
+    if contract != CONTRACT_ID:
+        from .content import validate
+        try:
+            return validate(raw, selected_ids, max_bytes, contract)
+        except ValueError as e:
+            raise ContractViolation(str(e)) from None
+    return _validate_russell(raw, selected_ids, max_bytes)
+
+
+def _validate_russell(raw: bytes, selected_ids: list[str], max_bytes: int) -> RussellStrategy:
     if not raw.strip():
         raise ContractViolation("worker produced no final output")
     if len(raw) > max_bytes:

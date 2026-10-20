@@ -23,7 +23,7 @@ INSTRUCTIONS = (
     "Metricer Relay. Use only when Jame has explicitly opted a task into Relay. "
     "Flow: submit_task (relay_opt_in=true) -> inspect_context (review the manifest) -> "
     "start_job with the inspected manifest_hash -> get_status -> get_result. "
-    "Each task runs at most once; nothing is retried. Results are drafts for Russell/Jame review. "
+    "Each task runs at most once; nothing is retried. Results are drafts for human review. "
     "Tasks and jobs are visible only to the client that submitted them."
 )
 SCOPE = "relay"
@@ -112,10 +112,10 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
     @mcp.tool
     def submit_task(
         relay_opt_in: Annotated[bool, Field(description="Must be true: confirms Jame explicitly opted this task into Relay.")],
-        role_id: Annotated[str, Field(description="Only 'russell' in this version.", max_length=32)],
+        role_id: Annotated[str, Field(description="russell, jp, garyvee (design brief only), or jame-preneur; content roles require codex.", max_length=32)],
         objective: Annotated[str, Field(description="Task objective (a proposed test brief).", max_length=2000)],
         context_ids: Annotated[list[str], Field(description="Registry context ids to include.", max_length=20)],
-        output_contract: Annotated[str, Field(description="Only 'russell_strategy_v1'.", max_length=64)],
+        output_contract: Annotated[str, Field(description="Role contract: russell_strategy_v1, jp_copy_v1, gary_design_brief_v1, or jame_story_v1.", max_length=64)],
         idempotency_key: Annotated[str, Field(description="Caller-chosen key; resubmitting the same key returns the same task.", max_length=128)],
         worker: Annotated[str, Field(description="codex or claude; Claude requires configured backend or operator-approved handoff.", max_length=32)] = "codex",
     ) -> dict:

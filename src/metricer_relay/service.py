@@ -20,6 +20,7 @@ from . import snapshot as snap_mod
 from . import handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
+from .content import ROLE_CONTRACTS
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
@@ -65,14 +66,17 @@ class TaskService:
                     context_ids: list[str], output_contract: str, idempotency_key: str, caller: str) -> dict:
         if relay_opt_in is not True:
             raise RelayError("relay_opt_in must be true: Relay runs only for tasks explicitly opted in")
-        if role_id != "russell":
-            raise RelayError("only role_id='russell' is supported in this version")
+        expected_contract = {"russell": CONTRACT_ID, **ROLE_CONTRACTS}.get(role_id)
+        if expected_contract is None:
+            raise RelayError("unsupported role_id")
+        if role_id != "russell" and worker != "codex":
+            raise RelayError("content roles currently require worker='codex'; Claude handoff stays Russell-only")
         if worker not in ("codex", "claude"):
             raise RelayError("worker must be 'codex' or 'claude'")
         if worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
             raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
-        if output_contract != CONTRACT_ID:
-            raise RelayError(f"output_contract must be {CONTRACT_ID!r}")
+        if output_contract != expected_contract:
+            raise RelayError(f"output_contract must be {expected_contract!r} for this role")
         objective = objective.strip()
         if not objective or len(objective) > self.cfg.limits.max_objective_chars:
             raise RelayError(f"objective must be 1-{self.cfg.limits.max_objective_chars} characters")
@@ -253,7 +257,7 @@ class TaskService:
             allowed = [c["id"] for c in s.manifest["contexts"]
                        if "rejected" not in c and c["type"] != "draft" and c["approval"] != "unreviewed"]
             try:
-                out = validate_output(raw, allowed, lim.max_output_bytes)
+                out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"])
             except ContractViolation as e:
                 self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
                 return
@@ -351,6 +355,20 @@ def _read_bounded(p: Path, n: int) -> bytes:
 
 
 def _summary(out, max_chars: int) -> dict:
+    if not hasattr(out, "page_flow"):
+        full = out.model_dump()
+        encoded = json.dumps(full, ensure_ascii=False)
+        if len(encoded) <= max_chars:
+            return full
+        # The complete validated draft remains in out/strategy.json. Never silently cut copy.
+        summary = {"review_notice": out.review_notice, "truncated": True,
+                   "full_draft_artifact": "out/strategy.json", "content_preview": ""}
+        room = max_chars - len(json.dumps(summary, ensure_ascii=False)) - 20
+        # JSON escaping can expand text; bound the final serialised summary, too.
+        summary["content_preview"] = encoded[:max(0, room)]
+        while len(json.dumps(summary, ensure_ascii=False)) > max_chars:
+            summary["content_preview"] = summary["content_preview"][:-100]
+        return summary
     s = {
         "objective": out.objective,
         "page_flow": out.page_flow,

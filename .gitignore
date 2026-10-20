@@ -14,3 +14,6 @@ data-russell-draft/
 relay.russell-draft.toml
 relay.russell.toml
 data-russell/
+
+# Private selected content-agent packages; never commit Hub or personal context.
+contexts/content-private*/

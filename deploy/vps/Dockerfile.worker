@@ -35,7 +35,7 @@ FROM codex AS fake
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
-COPY src/metricer_relay/workers/fake_codex.py /opt/relay-fake/fake_codex.py
+COPY src/metricer_relay/workers/fake_codex.py src/metricer_relay/workers/content_fixture.py /opt/relay-fake/
 USER 65534:65534
 
 # --- Claude Code worker (own family: own image, own dedicated login at /claude-home) ---------------

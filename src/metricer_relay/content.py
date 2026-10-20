@@ -1,0 +1,178 @@
+"""Draft-only content contracts. No image, publishing or account permissions."""
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+
+NOTICE = "DRAFT for Jame review. Not approved for publishing."
+Text = Annotated[str, StringConstraints(min_length=1, max_length=2000, strip_whitespace=True)]
+Line = Annotated[str, StringConstraints(min_length=1, max_length=400, strip_whitespace=True)]
+ROLE_CONTRACTS = {"jp": "jp_copy_v1", "garyvee": "gary_design_brief_v1", "jame-preneur": "jame_story_v1"}
+ROLE_NAMES = {"jp": "JP (copywriter)", "garyvee": "GaryVee (creative brief specialist)", "jame-preneur": "Jame Preneur (personal storywriter)"}
+ROLE_PURPOSES = {
+    "jp": "Draft numbered copy options, two distinct three-line captions and separate hashtag sets. Do not pick a winner or generate an image.",
+    "garyvee": "Prepare a design brief from the selected copy and visual idea. Preserve that copy verbatim. Return no images or invented asset URLs; report missing original assets.",
+    "jame-preneur": "Draft a truthful personal story and platform captions using only supplied incidents. Do not manufacture autobiography, emotions, dialogue or expertise.",
+}
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class BaseDraft(Strict):
+    status: Literal["draft", "blocked"]
+    objective: Text
+    approved_source_references: Annotated[list[Line], Field(min_length=1, max_length=40)]
+    missing_inputs: Annotated[list[Text], Field(max_length=20)]
+    review_notice: Literal[NOTICE]
+
+    @model_validator(mode="after")
+    def missing_when_blocked(self):
+        if self.status == "blocked" and not self.missing_inputs:
+            raise ValueError("blocked drafts must explain missing inputs")
+        return self
+
+
+class Option(Strict):
+    id: Annotated[str, StringConstraints(pattern=r"^[HSCV][1-9][0-9]?$", max_length=3)]
+    text: Line
+
+
+class Caption(Strict):
+    id: Literal["P1", "P2"]
+    lines: Annotated[list[Line], Field(min_length=3, max_length=3)]
+
+    @model_validator(mode="after")
+    def single_lines(self):
+        if any("\n" in x or "\r" in x for x in self.lines):
+            raise ValueError("each caption entry must be one line")
+        return self
+
+
+class HashtagSet(Strict):
+    id: Literal["T1", "T2"]
+    tags: Annotated[list[Line], Field(min_length=1, max_length=20)]
+
+    @model_validator(mode="after")
+    def valid_tags(self):
+        if self.tags[-1] != "#JamePreneur" or any(not x.startswith("#") or any(c.isspace() for c in x) for x in self.tags):
+            raise ValueError("hashtags must be separate tokens ending #JamePreneur")
+        return self
+
+
+class CopySlide(Strict):
+    heading: Line
+    description: Line
+
+
+class JPCopy(BaseDraft):
+    hooks: Annotated[list[Option], Field(max_length=5)]
+    sublines: Annotated[list[Option], Field(max_length=3)]
+    ctas: Annotated[list[Option], Field(max_length=3)]
+    visual_ideas: Annotated[list[Option], Field(max_length=3)]
+    slide_outline: Annotated[list[CopySlide], Field(max_length=10)]
+    captions: Annotated[list[Caption], Field(max_length=2)]
+    hashtag_sets: Annotated[list[HashtagSet], Field(max_length=2)]
+
+    @model_validator(mode="after")
+    def numbered_options(self):
+        if self.status == "blocked":
+            if any((self.hooks, self.sublines, self.ctas, self.visual_ideas, self.slide_outline, self.captions, self.hashtag_sets)):
+                raise ValueError("blocked copy must contain no draft content")
+            return self
+        if not 4 <= len(self.hooks) <= 5 or any(not 2 <= len(getattr(self, n)) <= 3 for n in ("sublines", "ctas", "visual_ideas")):
+            raise ValueError("draft requires four to five hooks and two to three S/C/V options")
+        if len(self.captions) != 2 or len(self.hashtag_sets) != 2:
+            raise ValueError("draft requires two captions and two hashtag sets")
+        for name, prefix in (("hooks", "H"), ("sublines", "S"), ("ctas", "C"), ("visual_ideas", "V")):
+            vals = getattr(self, name)
+            if [v.id for v in vals] != [f"{prefix}{i+1}" for i in range(len(vals))]:
+                raise ValueError("numbered option labels must be consecutive and match their group")
+        if any(len(v.text.split()) > 10 for v in self.hooks) or any(len(v.text.split()) > 16 for v in self.sublines):
+            raise ValueError("hook/subline word limit exceeded")
+        if [x.id for x in self.captions] != ["P1", "P2"] or self.captions[0].lines == self.captions[1].lines:
+            raise ValueError("provide P1 and P2 as two distinct captions")
+        if [x.id for x in self.hashtag_sets] != ["T1", "T2"]:
+            raise ValueError("provide separate T1 and T2 hashtag sets")
+        return self
+
+
+class DesignSlide(Strict):
+    heading: Line
+    description: Line
+    cta: str
+    visual_direction: Text
+    required_asset_ids: Annotated[list[Line], Field(max_length=20)]
+
+
+class GaryDesign(BaseDraft):
+    width: Literal[1080]
+    height: Literal[1350]
+    slides: Annotated[list[DesignSlide], Field(max_length=10)]
+    composition_notes: Text
+    missing_asset_ids: Annotated[list[Line], Field(max_length=20)]
+
+    @model_validator(mode="after")
+    def brief_state(self):
+        if self.status == "blocked" and self.slides:
+            raise ValueError("blocked design brief must contain no slides")
+        if self.status == "draft" and not self.slides:
+            raise ValueError("draft design brief requires slides")
+        return self
+
+
+class StoryCaption(Strict):
+    platform: Literal["Facebook", "Instagram", "LinkedIn"]
+    text: Annotated[str, StringConstraints(min_length=1, max_length=5000, strip_whitespace=True)]
+
+    @model_validator(mode="after")
+    def length(self):
+        prose = " ".join(line for line in self.text.splitlines() if not line.lstrip().startswith("#"))
+        if not 140 <= len(prose.split()) <= 220:
+            raise ValueError("story captions must contain 140-220 prose words")
+        return self
+
+
+class JameStory(BaseDraft):
+    story_id: Annotated[str, StringConstraints(pattern=r"^(S-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,})?$", max_length=40)]
+    image_lines: Annotated[list[Line], Field(max_length=3)]
+    captions: Annotated[list[StoryCaption], Field(max_length=3)]
+    photo_asset_id: str  # empty if not supplied, never an invented URL or path
+    facts_used: Annotated[list[Text], Field(max_length=30)]
+
+    @model_validator(mode="after")
+    def platforms(self):
+        if self.status == "blocked":
+            if self.image_lines or self.captions or self.facts_used or self.photo_asset_id:
+                raise ValueError("blocked story must contain no invented content or photo")
+            return self
+        if not self.story_id or not self.image_lines or len(self.captions) != 3:
+            raise ValueError("draft requires a story ID, image lines and three captions")
+        if {x.platform for x in self.captions} != {"Facebook", "Instagram", "LinkedIn"}:
+            raise ValueError("return one caption per platform")
+        return self
+
+
+MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory}
+
+
+def schema(contract: str) -> dict:
+    return MODELS[contract].model_json_schema()
+
+
+def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str):
+    if not raw.strip() or len(raw) > max_bytes:
+        raise ValueError("missing or oversized content output")
+    try:
+        obj = MODELS[contract].model_validate_json(raw)
+    except ValidationError:
+        raise ValueError(f"output does not match {contract}") from None
+    if set(obj.approved_source_references) - set(selected_ids):
+        raise ValueError("content output cites sources not selected for this task")
+    # This is an output punctuation check, not a prohibition on source-file punctuation.
+    if "\u2014" in obj.model_dump_json():
+        raise ValueError("content output contains an em dash")
+    return obj
+
