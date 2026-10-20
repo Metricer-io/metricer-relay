@@ -198,7 +198,15 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
             if raw is None:
                 return metadata
             import json
-            return [json.dumps(metadata, ensure_ascii=False), Image(data=raw, format="png")]
+            # Clients that only show image blocks as a preview can still save the originals: each file is
+            # also a one-line JSON text block holding its exact bytes in base64 (same bytes as get_image_file).
+            files = [file_block(image_id, part) for part in ("png", "report")]
+            metadata["download"] = {
+                "files": [{k: f[k] for k in ("relay_file", "bytes", "sha256")} for f in files],
+                "verify": "for each text block with relay_file: base64-decode data, save the bytes unchanged under "
+                          "that name, then shasum -a 256 <file> must equal sha256; the PNG must be 1080x1350"}
+            return [json.dumps(metadata, ensure_ascii=False), Image(data=raw, format="png"),
+                    *(json.dumps(f) for f in files)]
 
         # Full-file delivery: the exact stored bytes as an MCP resource, never resized, never a
         # public link, file path or URL credential. Ownership is the same OAuth caller check.
@@ -211,6 +219,13 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
             if raw is None:
                 raise ToolError("No succeeded image for this caller yet; call get_image_result for its state.")
             return raw, "image/png", "image.png"
+
+        def file_block(image_id: str, part: str) -> dict:
+            import base64
+            raw, mime, name = image_file(image_id, part)
+            return {"relay_file": name, "image_id": image_id, "mime_type": mime, "bytes": len(raw),
+                    "sha256": hashlib.sha256(raw).hexdigest(), "encoding": "base64",
+                    "data": base64.b64encode(raw).decode()}
 
         @mcp.tool
         def get_image_file(image_id: str, part: Annotated[Literal["png", "report"], Field(

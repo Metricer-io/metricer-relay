@@ -155,9 +155,20 @@ async def test_image_file_is_the_exact_owner_scoped_original_as_a_resource(make_
         assert json.loads(base64.b64decode(report.content[1].resource.blob))["image"]["sha256"] == summary["sha256"]
         read = await client.read_resource(f"relay://images/{mine}/image.png")
         assert base64.b64decode(read[0].blob) == png
+        result = await client.call_tool("get_image_result", {"image_id": mine})
+        meta = json.loads(result.content[0].text)
+        assert {"image_id": mine, "state": "succeeded"}.items() <= meta.items()
+        assert result.content[1].type == "image" and base64.b64decode(result.content[1].data) == png
+        files = {f["relay_file"]: f for f in (json.loads(b.text) for b in result.content[2:])}
+        assert set(files) == {"image.png", "report.json"} and meta["download"]["files"][0]["relay_file"] == "image.png"
+        saved = base64.b64decode(files["image.png"]["data"])
+        assert saved == png and files["image.png"]["sha256"] == summary["sha256"] == meta["download"]["files"][0]["sha256"]
+        assert base64.b64decode(files["report.json"]["data"]) == base64.b64decode(report.content[1].resource.blob)
         other = "task_" + "b" * 20
         with pytest.raises(ToolError, match="Image request refused"):
             await client.call_tool("get_image_file", {"image_id": other})
+        with pytest.raises(ToolError, match="Image request refused"):
+            await client.call_tool("get_image_result", {"image_id": other})
         with pytest.raises(Exception, match="unavailable"):
             await client.read_resource(f"relay://images/{other}/image.png")
         with pytest.raises(Exception):
