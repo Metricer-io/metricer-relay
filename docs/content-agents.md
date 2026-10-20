@@ -133,9 +133,9 @@ no production firewall or route was changed by these draft corrections.
 
 Owner rulings recorded 20 Oct: Jame confirms **11+ years** and approves the Sinar
 font licence. Keep the original licence note/provenance unchanged. The user
-reported updated Hub records; their abbreviated hashes are not sufficient to
-register source bytes. Match full SHA-256 values to actual selected exports before
-package approval. No files on Grokbot are modified by this documentation update.
+reported updated Hub records; the full import manifest now supplies complete
+SHA-256 values. Their format is checked, but actual source/excerpt bytes have not
+been received here. Match them to the selected exports before package approval. No files on Grokbot are modified by this documentation update.
 
 Open decisions remain: Meta-acting wording, Pro entitlements/support, setup-fee
 timing, exact template approval and missing reference images. Omit disputed offer
@@ -151,3 +151,24 @@ to Inter while retaining Sinar for supported brand text, including the plus in
 200+. Never remove or rewrite approved copy to work around a glyph gap. Verify
 actual font assets and rendered glyphs in the later image workflow; no image is
 rendered by this text-only route.
+
+## Import-manifest intake
+
+The supplied import manifest contains 27 valid-format hashes: six Hub records,
+18 excerpt files, and three per-role manifest files. Jame's five excerpt digests
+agree with his earlier supplied manifest. The original licence note remains
+unchanged; being listed does not mean a file was edited.
+
+Reported directory byte totals, including headers and per-role manifests, are
+14,014 (JP), 15,036 (GaryVee) and 11,388 (Jame). They are not measured character
+counts of final worker selections. Keep the audit manifests as operator metadata,
+not automatically selected prompt context. Count full selected excerpt files,
+including their headers, plus every added role/skill/brief/reference when staging.
+JP/GaryVee still need the relevant approved role/skill instructions; they are not
+present in the excerpt filename lists. Register approved brand factual material
+under the appropriate factual type even if its filename includes .ref.; filenames
+alone do not determine source type or approval. Jame facts remain personal_fact.
+
+No excerpt bytes were imported, package approved, provider contacted or deployment
+changed by this metadata intake. Full file-content verification must happen where
+the private files are available; do not infer it from matching manifest entries.
