@@ -9,6 +9,8 @@
 data_dir = "/srv/metricer-relay-it/data"          # its own database and task folders
 context_root = "/opt/metricer-relay/app/contexts/synthetic"   # synthetic fixture only
 worker = "fake"
+# Separate operator-mediated Claude smoke test. HTTP never starts a real worker.
+claude_handoff_dir = "/var/lib/metricer-relay/handoffs"
 fake_mode = "success"
 
 [isolation]
@@ -19,6 +21,7 @@ helper_conf = "/etc/metricer-relay/worker.conf"
 
 [claude]
 backend = "off"
+model = "claude-sonnet-5-5"  # pins only the operator handoff; backend remains off
 
 [http]
 # Operator tokens for server-side tests only (it_handoff_test.py): one line per client,

@@ -117,7 +117,7 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         context_ids: Annotated[list[str], Field(description="Registry context ids to include.", max_length=20)],
         output_contract: Annotated[str, Field(description="Only 'russell_strategy_v1'.", max_length=64)],
         idempotency_key: Annotated[str, Field(description="Caller-chosen key; resubmitting the same key returns the same task.", max_length=128)],
-        worker: Annotated[str, Field(description="Only 'codex' in this version.", max_length=32)] = "codex",
+        worker: Annotated[str, Field(description="codex or claude; Claude requires configured backend or operator-approved handoff.", max_length=32)] = "codex",
     ) -> dict:
         """Record an opted-in task. Launches nothing."""
         return guarded(svc().submit_task, relay_opt_in=relay_opt_in, role_id=role_id, worker=worker, objective=objective,

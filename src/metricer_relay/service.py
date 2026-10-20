@@ -17,6 +17,7 @@ import time
 from pathlib import Path
 
 from . import snapshot as snap_mod
+from . import handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .registry import ContextRejected, RegistryError, load_registry
@@ -68,7 +69,7 @@ class TaskService:
             raise RelayError("only role_id='russell' is supported in this version")
         if worker not in ("codex", "claude"):
             raise RelayError("worker must be 'codex' or 'claude'")
-        if worker == "claude" and self.cfg.claude_backend == "off":
+        if worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
             raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
         if output_contract != CONTRACT_ID:
             raise RelayError(f"output_contract must be {CONTRACT_ID!r}")
@@ -87,6 +88,11 @@ class TaskService:
             raise RelayError(str(e)) from None
         fields = {"role_id": role_id, "worker": worker, "objective": objective,
                   "context_ids": list(context_ids), "output_contract": output_contract, "caller": caller}
+        if handoff.is_handoff(self.cfg, fields):
+            try:
+                handoff.validate_task(fields)
+            except ValueError as e:
+                raise RelayError(str(e)) from None
         req_hash = snap_mod.sha256(snap_mod.canonical({k: v for k, v in fields.items() if k != "caller"}))
         try:
             task, created = self.store.create_task(idempotency_key=idempotency_key, request_hash=req_hash, fields=fields)
@@ -107,6 +113,16 @@ class TaskService:
 
     # --- inspect -----------------------------------------------------------
     def _snapshot(self, task: dict) -> snap_mod.Snapshot:
+        if handoff.is_handoff(self.cfg, task):
+            profile = handoff.policy(self.cfg)
+            s = snap_mod.build_snapshot(self.cfg, task, ["operator-mediated-claude"], profile)
+            s.manifest["worker_backend"] = "claude:operator-once (root approval required; no endpoint worker)"
+            s.manifest["claude_model"] = self.cfg.claude_model
+            s.manifest["caller"] = task["caller"]
+            s.manifest["isolation"]["mechanism"] = "operator-mediated; endpoint has no real-worker access"
+            s.manifest["isolation"]["network"] = "endpoint fake containers offline; authorized operator uses separate existing Claude worker network"
+            s.manifest_hash = snap_mod.sha256(snap_mod.canonical(s.manifest))
+            return s
         argv, _, profile = sandboxed_command(self.cfg, self.workspace(task["id"]), task["worker"])
         return snap_mod.build_snapshot(self.cfg, task, argv, profile)
 
@@ -152,6 +168,11 @@ class TaskService:
                 raise RelayError("stale manifest: selected context or settings changed since inspection; inspect again")
             if s.blocked:
                 raise RelayError("manifest is blocked: " + "; ".join(s.manifest["problems"])[:800])
+            if handoff.is_handoff(self.cfg, task):
+                try:
+                    handoff.approval(self.cfg, task, manifest_hash)
+                except (OSError, ValueError, KeyError):
+                    raise RelayError("operator approval is missing, expired, consumed or does not match; nothing was launched") from None
             ws = self.workspace(task_id)
             try:
                 job = self.store.claim_job(task_id=task_id, manifest_hash=manifest_hash, caller=caller,
@@ -173,6 +194,9 @@ class TaskService:
         return {"job_id": job["id"], "task_id": task_id, "state": "starting"}
 
     async def _run(self, job_id: str, task: dict, s: snap_mod.Snapshot, ws: Path, cancel: asyncio.Event) -> None:
+        if handoff.is_handoff(self.cfg, task):
+            await handoff.receive(self, job_id, task, s, ws, cancel)
+            return
         lim = self.cfg.limits
         argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"])
         parser = event_parser(task["worker"], lim.max_event_line_bytes)
@@ -279,6 +303,7 @@ class TaskService:
         res = j["result"] or {}
         return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"],
                 "summary": res.get("summary"), "artifacts": res.get("artifacts", []), "notes": res.get("notes", []),
+                "model": res.get("model"),
                 "usage": j["usage"] if j["usage"] is not None else "unknown",
                 "review_status": "draft, pending Russell/Jame review" if j["state"] == "succeeded" else None}
 

@@ -14,6 +14,7 @@ RestartSec=5
 UMask=0077
 # Hardening that still lets it call `sudo -n relay-worker-run` (so no NoNewPrivileges).
 ProtectSystem=full
+ReadOnlyPaths=/var/lib/metricer-relay/handoffs
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes

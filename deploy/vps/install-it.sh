@@ -22,6 +22,8 @@ install -d -m 0750 -o root -g relay-it "$IT"
 install -d -m 0700 -o relay-it -g relay-it "$IT/data" "$IT/data/tasks"
 install -m 0640 -o root -g relay-it "$APP/deploy/vps/relay.it.toml" "$IT/relay.it.toml"
 install -d -m 0700 -o relay-it -g relay-it "$IT/oauth"
+# Public service can read operator approvals/results, but cannot create or arm them.
+install -d -m 0755 -o root -g root /var/lib/metricer-relay /var/lib/metricer-relay/handoffs
 install -d -m 0700 -o root -g root "$SECRETS"
 # Token hashes: written by root (add-token below), only readable by the service, which cannot add tokens.
 [[ -f $IT/tokens ]] || install -m 0640 -o root -g relay-it /dev/null "$IT/tokens"

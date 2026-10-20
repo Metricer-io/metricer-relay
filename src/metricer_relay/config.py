@@ -121,6 +121,7 @@ class RelayConfig:
     http_host: str = "127.0.0.1"
     http_port: int = 8765
     oauth: OAuthSettings | None = None
+    claude_handoff_dir: Path | None = None  # root-owned operator mailbox; no real worker in HTTP service
     limits: Limits = field(default_factory=Limits)
 
     def __post_init__(self) -> None:
@@ -164,6 +165,11 @@ class RelayConfig:
             raise ConfigError("claude model may contain only letters, digits, '.', '-' and '_'")
         if self.codex_model is not None and not _safe_token(self.codex_model):
             raise ConfigError("codex_model may contain only letters, digits, '.', '-' and '_'")
+        if self.claude_handoff_dir is not None:
+            if (not self.claude_handoff_dir.is_absolute() or self.isolation != "linux-container"
+                    or self.worker != "fake" or self.claude_backend != "off" or not self.claude_model
+                    or self.limits.timeout_s > 300):
+                raise ConfigError("Claude handoff needs Linux isolation, fake/off backends, a pinned model, absolute mailbox and timeout <= 300")
         if self.oauth is not None and (self.worker != "fake" or self.claude_backend != "off"):
             # The OAuth endpoint is for the Grokbot integration test: fake worker only.
             raise ConfigError("[oauth] is allowed only with worker = 'fake' and [claude] backend = 'off'")
@@ -239,6 +245,7 @@ def load_config(path: Path) -> RelayConfig:
         http_host=http.get("host", "127.0.0.1"),
         http_port=int(http.get("port", 8765)),
         oauth=_oauth(oauth, p) if oauth.get("enabled") else None,
+        claude_handoff_dir=p("claude_handoff_dir", relay),
     )
 
 

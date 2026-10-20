@@ -1,0 +1,32 @@
+[
+  {
+    "safeguard": "manifest-binding",
+    "caught": true,
+    "summary": "1 failed, 29 passed in 2.80s"
+  },
+  {
+    "safeguard": "expiry",
+    "caught": true,
+    "summary": "1 failed, 29 passed in 2.68s"
+  },
+  {
+    "safeguard": "model-result",
+    "caught": true,
+    "summary": "1 failed, 29 passed in 3.03s"
+  },
+  {
+    "safeguard": "packet-write-permissions",
+    "caught": true,
+    "summary": "1 failed, 29 passed in 2.45s"
+  },
+  {
+    "safeguard": "one-use",
+    "caught": true,
+    "summary": "2 failed, 28 passed in 2.57s"
+  },
+  {
+    "safeguard": "deployment",
+    "caught": true,
+    "summary": "1 failed, 29 passed in 2.52s"
+  }
+]
