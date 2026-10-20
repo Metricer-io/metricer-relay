@@ -1,0 +1,38 @@
+{
+  "width": 1080,
+  "height": 1350,
+  "format": "PNG",
+  "review_status": "draft",
+  "layout": "P3 labelled three-step draft; no approved exact template ID",
+  "selected_text": {
+    "heading": "What happens after the lead?",
+    "description": "Metricer is designed to connect CRM stages with conversion tracking, linking leads to later sales outcomes.",
+    "cta": "Follow the flow",
+    "workflow_label": "Designed workflow",
+    "steps": [
+      "Lead capture",
+      "CRM stage update",
+      "Conversion event"
+    ]
+  },
+  "heading_lines": [
+    "What happens",
+    "after the lead?"
+  ],
+  "heading_size": 124,
+  "description_lines": [
+    "Metricer is designed to connect CRM stages with",
+    "conversion tracking, linking leads to later sales",
+    "outcomes."
+  ],
+  "fallback_font": "Inter",
+  "fallback_glyphs": [],
+  "font_sha256": {
+    "asset.font.sinar-bold": "830e9d3715480e64ca8e46475ab07214a517bf80d75239ce913a24e4e0d60397",
+    "asset.font.sinar-medium": "0dd2f06d31ff65b218e6f4b02968bdb059119bafce8c3648505f6b38e7a6549e",
+    "asset.font.sinar-regular": "fb29c198870731ad2d4cca0ff72e30773048d1ef37cab0bb76738127fa2bd653",
+    "asset.font.sinar-semibold": "59f51d6b398641b4522577f6f7f5ac5d60629039d18ef94c67dc89d2600d9447"
+  },
+  "mascot_sha256": "76ff2fa5501ed332702420c9fcb3963d877e3f3003708c560855fbbdd9ba1f46",
+  "sha256": "899e88fe64e2cc5e8eb902372afd665d003536e4dca3448207418fcac79aad11"
+}

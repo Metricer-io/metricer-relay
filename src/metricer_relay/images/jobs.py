@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 from ..content import GaryDesign
+from .render import LAYOUT_ASSETS, rendered_text
 from ..handoff import read_packet
 from ..registry import _read_confined
 
@@ -108,7 +109,12 @@ class ImageJobs:
         design,dh=self.source_draft(design_job_id,caller)
         if slide_index>=len(design.slides):raise ValueError('slide_index exceeds the design brief')
         slide=design.slides[slide_index].model_dump()
-        missing=set(slide['required_asset_ids'])-set(p['asset_ids'])
+        if slide.get('layout','p3-header')=='p3-header':
+            # Keep the original request shape so existing briefs freeze the same manifest as before.
+            slide.pop('layout',None);slide.pop('diagram',None)
+            missing=set(slide['required_asset_ids'])-set(p['asset_ids'])
+        else:
+            missing=(set(slide['required_asset_ids'])|set(LAYOUT_ASSETS[slide['layout']]))-set(p['asset_ids'])
         if missing:raise ValueError('required original assets are unavailable: '+','.join(sorted(missing)))
         payload={'caller':caller,'design_job_id':design_job_id,'design_sha256':dh,'slide_index':slide_index,
                  'slide':slide,'policy_sha256':ph,'model':p['model']}
@@ -128,7 +134,7 @@ class ImageJobs:
     def preview(row):
         b=json.loads(row['body'])
         return {'image_id':row['id'],'state':row['state'],'manifest_hash':row['manifest_hash'],
-                'selected_text':{k:b['slide'][k] for k in ('heading','description','cta')},'slide_index':b['slide_index'],
+                'selected_text':rendered_text(b['slide']),'slide_index':b['slide_index'],
                 'model':b['model'],'images':1,'timeout_s':300,'review_status':'draft only; no publishing',
                 'next_step':'review the selected copy, then call start_image_request with manifest_hash'}
 
@@ -164,7 +170,7 @@ class ImageJobs:
         raw=_read_confined(Path(p['result_dir'])/image_id,'image.png',MAX_IMAGE,'image artifact')
         if digest(raw)!=r.get('image_sha256') or not raw.startswith(b'\x89PNG\r\n\x1a\n'):
             raise ValueError('image bytes changed after validation; not returned')
-        if r.get('selected_text')!={k:b['slide'][k] for k in ('heading','description','cta')}:
+        if r.get('selected_text')!=rendered_text(b['slide']):
             raise ValueError('image copy differs from the inspected selection')
         with self.connect() as c:c.execute('UPDATE image_jobs SET state=? WHERE id=?',('succeeded',image_id))
         return {k:r[k] for k in ('image_id','state','image_sha256','width','height','selected_text','model','usage','review_status')},raw

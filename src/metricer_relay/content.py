@@ -122,12 +122,40 @@ class JPCopy(BaseDraft):
         return self
 
 
+Label = Annotated[str, StringConstraints(min_length=1, max_length=40, strip_whitespace=True)]
+LAYOUTS = ("p3-header", "p3-labelled-steps")
+
+
+def _all_required(schema: dict):
+    # Strict structured output needs every property listed; defaults only serve stored older briefs.
+    schema["required"] = list(schema["properties"])
+    for prop in schema["properties"].values():
+        prop.pop("default", None)
+
+
+class DesignDiagram(Strict):
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
+    label: Label = Field(description="Exact workflow pill text rendered above the steps.")
+    steps: Annotated[list[Label], Field(min_length=3, max_length=3,
+                                        description="Exact ordered step labels, one per card, rendered verbatim.")]
+
+
 class DesignSlide(Strict):
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_all_required)
     heading: Line
     description: Line
     cta: str
     visual_direction: Text
     required_asset_ids: Annotated[list[Line], Field(max_length=20)]
+    layout: Literal[LAYOUTS] = Field("p3-header", description="p3-header: copy over the generated scene. "
+                                     "p3-labelled-steps: copy plus a pill and three labelled step cards from diagram.")
+    diagram: DesignDiagram | None = Field(None, description="Required for p3-labelled-steps; null for p3-header.")
+
+    @model_validator(mode="after")
+    def layout_fields(self):
+        if (self.layout == "p3-labelled-steps") != (self.diagram is not None):
+            raise ValueError("p3-labelled-steps requires a diagram; p3-header must have none")
+        return self
 
 
 class GaryDesign(BaseDraft):

@@ -101,6 +101,20 @@ class Type:
             else:runs.append((fallback,ch))
         return [(self.font(weight,size,fallback),chunk) for fallback,chunk in runs]
 
+    def balanced(self,text,weight,size,width,max_lines=3):
+        """Fewest lines that fit, then the split with the narrowest widest line."""
+        from itertools import combinations
+        words=text.split()
+        for n in range(1,min(max_lines,len(words))+1):
+            best=None
+            for cuts in combinations(range(1,len(words)),n-1):
+                bounds=(0,)+cuts+(len(words),)
+                lines=[' '.join(words[a:b]) for a,b in zip(bounds,bounds[1:])]
+                widest=max(self.width(line,weight,size) for line in lines)
+                if widest<=width and (best is None or widest<best[0]):best=(widest,lines)
+            if best:return best[1]
+        return None
+
     def width(self,text,weight,size):
         return sum(font.getlength(chunk) for font,chunk in self.runs(text,weight,size))
 
@@ -181,3 +195,195 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
     destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
     destination.with_suffix('.json').chmod(0o600)
     return metadata
+
+
+STEP_ICONS=('capture','stage','check')
+
+
+def _icon(draw,kind,cx,cy,r,ink):
+    """Simple conceptual icons drawn at 2x; never product UI or evidence of results."""
+    if kind=='capture':
+        draw.ellipse((cx-r*.22,cy-r*.62,cx+r*.22,cy-r*.18),fill=ink)
+        draw.pieslice((cx-r*.42,cy-r*.16,cx+r*.42,cy+r*.5),180,360,fill=ink)
+        draw.rounded_rectangle((cx-r*.58,cy+r*.12,cx+r*.58,cy+r*.58),radius=r*.12,fill='#FFFFFF',outline=ink,width=int(r*.09))
+        draw.line((cx-r*.58,cy+r*.3,cx-r*.2,cy+r*.3,cx-r*.12,cy+r*.4,cx+r*.12,cy+r*.4,cx+r*.2,cy+r*.3,cx+r*.58,cy+r*.3),fill=ink,width=int(r*.08),joint='curve')
+    elif kind=='stage':
+        d=r*.24
+        draw.ellipse((cx-r*.62-d,cy-d,cx-r*.62+d,cy+d),fill='#FFFFFF',outline=ink,width=int(r*.09))
+        draw.ellipse((cx+r*.62-d,cy-d,cx+r*.62+d,cy+d),fill=ink)
+        draw.line((cx-r*.3,cy,cx+r*.24,cy),fill=ink,width=int(r*.1))
+        draw.polygon(((cx+r*.36,cy),(cx+r*.16,cy-r*.15),(cx+r*.16,cy+r*.15)),fill=ink)
+        for i in range(7):
+            from math import cos,sin,pi
+            a=pi+pi*i/6;dot=r*.045
+            draw.ellipse((cx+cos(a)*r*.5-dot,cy-r*.12+sin(a)*r*.38-dot,cx+cos(a)*r*.5+dot,cy-r*.12+sin(a)*r*.38+dot),fill='#A9A3FF')
+    else:
+        draw.ellipse((cx-r*.48,cy-r*.48,cx+r*.48,cy+r*.48),fill=ink)
+        draw.line((cx-r*.22,cy+r*.01,cx-r*.05,cy+r*.18,cx+r*.24,cy-r*.16),fill='#FFFFFF',width=int(r*.11),joint='curve')
+
+
+def compose_steps(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
+    """P3-style labelled three-step draft: exact copy, exact structured diagram labels, original Met.
+
+    Every rendered word comes from the selected slide; nothing is inferred from the visual
+    direction. Clipping is refused instead of dropping words.
+    """
+    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+    Image.MAX_IMAGE_PIXELS = 9_000_000
+    heading,description,cta=(slide.get(k,'') for k in ('heading','description','cta'))
+    if any(not isinstance(t,str) or len(t)>2000 or '\u2014' in t for t in (heading,description,cta)) or not heading.strip():
+        raise CompositionError('invalid selected image copy')
+    diagram=slide.get('diagram')
+    if not isinstance(diagram,dict) or set(diagram)!={'label','steps'} or not isinstance(diagram['steps'],list) or len(diagram['steps'])!=3:
+        raise CompositionError('labelled steps need a workflow label and exactly three step labels')
+    label,steps=diagram['label'],diagram['steps']
+    if any(not isinstance(t,str) or not t.strip() or len(t)>40 or '\u2014' in t for t in [label]+steps):
+        raise CompositionError('invalid workflow label or step label')
+    if destination.exists():
+        raise CompositionError('never overwrite an image artifact')
+    W,H,M=1080,1350,68
+    with Image.open(io.BytesIO(background)) as source:
+        if source.format not in ('PNG','JPEG','WEBP') or source.width*source.height>9_000_000:
+            raise CompositionError('unsupported generated image')
+        canvas=ImageOps.fit(source.convert('RGB'),(W,H),method=Image.Resampling.LANCZOS)
+    # The labelled cards replace the generated centre column: refill it with mirrored
+    # generated waves from either side, cross-faded, then a graded wash keeps copy quiet.
+    a,b,fade=300,W-300,60;span=(b-a)//2+fade
+    left=canvas.crop((a-span,0,a,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    right=canvas.crop((b,0,b+span,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+    lfill,rfill=Image.new('RGB',(b-a,H)),Image.new('RGB',(b-a,H))
+    lfill.paste(left,(0,0));rfill.paste(right,(b-a-span,0))
+    mask=Image.new('L',(b-a,H),255);mask.paste(0,(0,0,b-a-span,H))
+    mask.paste(Image.linear_gradient('L').rotate(90,expand=True).transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((2*fade,H)),(b-a-span,0))
+    canvas.paste(Image.composite(rfill,lfill,mask),(a,0))
+    band=(a-40,0,b+40,H);soft=canvas.crop(band).filter(ImageFilter.GaussianBlur(16))
+    feather=Image.new('L',(b-a+80,H),255);feather.paste(0,(0,0,40,H));feather.paste(0,(b-a+40,0,b-a+80,H))
+    canvas.paste(soft,band[:2],feather.filter(ImageFilter.GaussianBlur(14)))
+    wash=Image.linear_gradient('L').resize((W,H)).point(lambda v:255 if v<121 else max(0,int(255-(v-121)*3.6)))
+    canvas=Image.composite(Image.new('RGB',(W,H),'#FAFAFB'),canvas,wash).convert('RGBA')
+    typography=Type(assets)
+    mascot_size=104
+    sub_size,sub_lead=40,52
+    description_lines=typography.wrap(description,'regular',sub_size,W-2*M) if description else []
+    if len(description_lines)>3:raise CompositionError('subheading exceeds three readable lines')
+    card_w=(W-2*M-2*40)//3
+    step_lines=[typography.balanced(s,'semibold',32,card_w-40,2) for s in steps]
+    if any(lines is None for lines in step_lines):raise CompositionError('diagram step label cannot fit its card')
+    card_h=196+max(len(l) for l in step_lines)*38+30
+    if cta and typography.width(cta,'medium',40)>W-2*M-128:raise CompositionError('CTA too wide for the button')
+    for size in range(124,63,-2):
+        lines=typography.balanced(heading,'bold',size,W-2*M,3)
+        if not lines:continue
+        lead=int(size*1.0)
+        top=56+mascot_size+28 if typography.width(lines[0],'bold',size)>W-2*M-mascot_size-24 else 120
+        heading_end=top+int(size*.74)+(len(lines)-1)*lead
+        sub_end=heading_end+(30+sub_size+(len(description_lines)-1)*sub_lead if description_lines else 0)
+        pill_top=sub_end+46
+        cards_top=pill_top+60+26
+        cta_top=cards_top+card_h+52
+        end=cta_top+(100 if cta else 0)
+        if end<=H-64:break
+    else:raise CompositionError('copy and diagram cannot fit without changing selected copy')
+    # Shapes are drawn at 2x and downsampled so edges stay clean.
+    layer=Image.new('RGBA',(W*2,H*2),(0,0,0,0));shapes=ImageDraw.Draw(layer)
+    shadow=Image.new('RGBA',(W*2,H*2),(0,0,0,0));glow=ImageDraw.Draw(shadow)
+    x2=lambda *v:tuple(int(n*2) for n in v)
+    cards=[(M+i*(card_w+40),cards_top) for i in range(3)]
+    for x,y in cards:
+        glow.rounded_rectangle(x2(x+6,y+18,x+card_w-6,y+card_h+8),radius=56,fill=(99,91,255,46))
+    if cta:
+        bw=max(380,int(typography.width(cta,'medium',40))+128);bx=(W-bw)//2
+        glow.rounded_rectangle(x2(bx+16,cta_top+22,bx+bw-16,cta_top+108),radius=52,fill=(99,91,255,110))
+    shadow=shadow.filter(ImageFilter.GaussianBlur(40))
+    for i,(x,y) in enumerate(cards):
+        shapes.rounded_rectangle(x2(x,y,x+card_w,y+card_h),radius=56,fill=(255,255,255,238),outline=(231,228,250,255),width=2)
+        cx,cy=x+card_w/2,y+34+66
+        shapes.ellipse(x2(cx-66,cy-66,cx+66,cy+66),fill='#EEECFF')
+        _icon(shapes,STEP_ICONS[i],cx*2,cy*2,96,'#635BFF')
+    for x,y in cards[:2]:
+        ax,ay=x+card_w+20,cards_top+100
+        shapes.ellipse(x2(ax-24,ay-24,ax+24,ay+24),fill='#FFFFFF',outline=(231,228,250,255),width=2)
+        shapes.line(x2(ax-10,ay,ax+8,ay),fill='#635BFF',width=7)
+        shapes.polygon((x2(ax+12,ay)+x2(ax+2,ay-9)+x2(ax+2,ay+9)),fill='#635BFF')
+    pw=int(typography.width(label,'semibold',28))+56;px=(W-pw)//2
+    if pw>W-2*M:raise CompositionError('workflow label too wide for its pill')
+    shapes.rounded_rectangle(x2(px,pill_top,px+pw,pill_top+60),radius=60,fill='#ECEAFF')
+    if cta:shapes.rounded_rectangle(x2(bx,cta_top,bx+bw,cta_top+100),radius=52,fill='#635BFF')
+    canvas.alpha_composite(shadow.resize((W,H),Image.Resampling.LANCZOS))
+    canvas.alpha_composite(layer.resize((W,H),Image.Resampling.LANCZOS))
+    # Original Met is composited as-is; multiply drops its near-white ground without redrawing it.
+    with Image.open(io.BytesIO(assets.bytes('asset.mascot.met'))) as mascot:
+        mascot=mascot.convert('RGB')
+        # Trim only the original's blank margin so the artwork itself sets the size.
+        ink=ImageChops.difference(mascot,Image.new('RGB',mascot.size,mascot.getpixel((0,0)))).convert('L').point(lambda v:255 if v>24 else 0).getbbox()
+        if not ink:raise CompositionError('original mascot has no visible artwork')
+        pad=int(max(ink[2]-ink[0],ink[3]-ink[1])*.06)
+        mascot=mascot.crop((max(0,ink[0]-pad),max(0,ink[1]-pad),min(mascot.width,ink[2]+pad),min(mascot.height,ink[3]+pad)))
+        mascot.thumbnail((mascot_size,mascot_size),Image.Resampling.LANCZOS)
+        box=(W-M-mascot.width,56,W-M,56+mascot.height)
+        canvas.paste(ImageChops.multiply(canvas.crop(box).convert('RGB'),mascot),box[:2])
+    draw=ImageDraw.Draw(canvas)
+    baseline=top+int(size*.74)
+    for i,line in enumerate(lines):
+        typography.draw(draw,(M,baseline),line,'bold',size,'#07080D' if i<len(lines)-1 or len(lines)==1 else '#635BFF')
+        baseline+=lead
+    baseline+=30-lead+sub_size
+    for line in description_lines:
+        typography.draw(draw,(M,baseline),line,'regular',sub_size,'#5D6070');baseline+=sub_lead
+    def centred(text,weight,size,cx,y,fill):
+        typography.draw(draw,(int(cx-typography.width(text,weight,size)/2),y),text,weight,size,fill)
+    centred(label,'semibold',28,W/2,pill_top+40,'#4B43D9')
+    tallest=max(len(l) for l in step_lines)
+    for (x,y),lines_ in zip(cards,step_lines):
+        offset=(tallest-len(lines_))*19
+        for j,line in enumerate(lines_):centred(line,'semibold',32,x+card_w/2,y+196+offset+j*38+6,'#07080D')
+    if cta:centred(cta,'medium',40,W/2,cta_top+64,'#FFFFFF')
+    destination.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
+    canvas.convert('RGB').save(destination,format='PNG',optimize=True)
+    destination.chmod(0o600)
+    metadata={'width':W,'height':H,'format':'PNG','review_status':'draft',
+              'layout':'P3 labelled three-step draft; no approved exact template ID',
+              'selected_text':rendered_text(slide),
+              'heading_lines':lines,'heading_size':size,'description_lines':description_lines,
+              'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
+              'font_sha256':{a:assets.entries[a]['sha256'] for a in sorted(typography.coverage)},
+              'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
+              'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}
+    destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
+    destination.with_suffix('.json').chmod(0o600)
+    return metadata
+
+
+# Original assets each layout draws with; Inter is the reviewed fallback for unsupported glyphs.
+LAYOUT_ASSETS={
+    'p3-header':('asset.mascot.met','asset.font.sinar-bold','asset.font.sinar-regular','asset.font.sinar-medium','asset.font.inter-variable'),
+    'p3-labelled-steps':('asset.mascot.met','asset.font.sinar-bold','asset.font.sinar-regular','asset.font.sinar-semibold',
+                         'asset.font.sinar-medium','asset.font.inter-variable'),
+}
+LAYOUT_FIELDS={'heading','description','cta','visual_direction','required_asset_ids'}
+
+
+def layout_of(slide: dict) -> str:
+    """Briefs without a layout field are the original header layout; others must name a supported one."""
+    if not isinstance(slide,dict):raise CompositionError('invalid selected slide')
+    if set(slide)==LAYOUT_FIELDS:return 'p3-header'
+    if set(slide)!=LAYOUT_FIELDS|{'layout','diagram'} or slide['layout'] not in LAYOUT_ASSETS:
+        raise CompositionError('unsupported image layout')
+    if (slide['layout']=='p3-labelled-steps')!=(slide['diagram'] is not None):
+        raise CompositionError('layout and diagram fields disagree')
+    return slide['layout']
+
+
+def rendered_text(slide: dict) -> dict:
+    """Every word the layout draws, frozen into the request manifest and checked on delivery."""
+    text={k:slide[k] for k in ('heading','description','cta')}
+    if layout_of(slide)=='p3-labelled-steps':
+        text.update(workflow_label=slide['diagram']['label'],steps=list(slide['diagram']['steps']))
+    return text
+
+
+def render(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
+    layout=layout_of(slide)
+    for aid in LAYOUT_ASSETS[layout]:assets.bytes(aid)  # missing or changed originals fail before drawing
+    if layout=='p3-header':return compose(background,slide,assets,destination)
+    return compose_steps(background,slide,assets,destination)
