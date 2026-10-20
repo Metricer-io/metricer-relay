@@ -37,9 +37,21 @@ counts are synthetic. Focused tests exercise this actual isolated process flow.
 
 The complete validated JSON stays in out/strategy.json (legacy artifact filename).
 If it exceeds the configured summary limit, get_result labels the preview as
-truncated and identifies that artifact; the operator retrieves the complete draft
-from private artifact storage. There is no new public artifact-download tool in
-this change. Do not treat a truncated preview as publication-ready copy.
+truncated and names the `get_full_draft` tool. Do not treat a truncated preview as
+publication-ready copy.
+
+`get_full_draft(job_id, offset=0)` returns the complete validated draft:
+- only to the client that submitted the task (the same ownership check as get_result);
+- only for a `succeeded` job;
+- only the job's own `out/strategy.json`. The tool takes no path, and a symlinked file is refused;
+- only while that file still matches the SHA-256 recorded when Relay validated the
+  draft. A changed file is refused, never returned;
+- in pages of at most 12,000 characters, with `offset`, `next_offset`, `total_chars`
+  and `sha256`.
+
+To use it, call from offset 0 and follow `next_offset` until `complete` is true. Join the
+pages in order and compare the UTF-8 SHA-256 with `sha256` before using the draft.
+The draft remains unapproved copy for human review.
 
 ## Prepare private real context without approving it
 
@@ -131,6 +143,12 @@ to a real worker in this branch. Existing Russell network policy is unchanged.
 The fake integration containers remain offline under the existing deployed helper;
 no production firewall or route was changed by these draft corrections.
 
+**Follow-up only, not built:** a provider-only egress proxy for real workers. Its
+design is in `docs/review/integration-network-egress.md`: an internal network, a
+hostname-allowlisted CONNECT proxy, and log-only mode first. The hostname list must
+be measured in one approved real run per worker family before it is enforced. Until
+then, the hard block above stays in place.
+
 Owner rulings recorded 20 Oct: Jame confirms **11+ years** and approves the Sinar
 font licence. Keep the original licence note/provenance unchanged. The user
 reported updated Hub records; the full import manifest now supplies complete
@@ -151,6 +169,35 @@ to Inter while retaining Sinar for supported brand text, including the plus in
 200+. Never remove or rewrite approved copy to work around a glyph gap. Verify
 actual font assets and rendered glyphs in the later image workflow; no image is
 rendered by this text-only route.
+
+## Context budget and skill excerpts (20 Oct 2026)
+
+**One budget.** The 16,000-character ceiling covers every selected file together: role instructions,
+skills, facts, references and the task brief. Staging rejects a selection over the
+limit (no truncation), and inspection blocks it again.
+
+**Skills are task-specific excerpts, never a whole library.** Each `skill` entry in a
+selection must give:
+- `skill`: the logical skill name;
+- `task`: the role's single task, which is `social-copy` for JP, `design-brief` for GaryVee and `personal-story` for Jame;
+- `excerpt: true`;
+- `excerpt_of_sha256`: the verified hash of the full source skill it was cut from.
+
+Staging refuses:
+- a full skill (`excerpt` missing or false);
+- a skill for another task;
+- any calendar skill for GaryVee's design brief. GaryVee's live calendar skill stays a separate, unloaded skill.
+
+For JP, select only the hook/copy methods the task needs from the three live skills,
+not JP's full library.
+
+## Tim's file verification (20 Oct 2026)
+
+Tim reports that all 24 source/excerpt files (6 Hub source records and 18 excerpts)
+match their manifest SHA-256 values on Grokbot. The bytes are still not on this Mac:
+nothing was imported, registered or approved here. When the selected excerpts are
+staged, staging hashes each file again. Compare those hashes with Tim's manifest
+before any package review.
 
 ## Import-manifest intake
 

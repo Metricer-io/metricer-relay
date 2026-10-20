@@ -22,7 +22,7 @@ from .service import RelayError, TaskService
 INSTRUCTIONS = (
     "Metricer Relay. Use only when Jame has explicitly opted a task into Relay. "
     "Flow: submit_task (relay_opt_in=true) -> inspect_context (review the manifest) -> "
-    "start_job with the inspected manifest_hash -> get_status -> get_result. "
+    "start_job with the inspected manifest_hash -> get_status -> get_result (get_full_draft for the complete draft). "
     "Each task runs at most once; nothing is retried. Results are drafts for human review. "
     "Tasks and jobs are visible only to the client that submitted them."
 )
@@ -148,6 +148,13 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
     def get_result(job_id: Annotated[str, Field(max_length=64)]) -> dict:
         """Bounded summary and artifact references for a finished job."""
         return guarded(svc().get_result, job_id, _caller())
+
+    @mcp.tool
+    def get_full_draft(job_id: Annotated[str, Field(max_length=64)],
+                       offset: Annotated[int, Field(ge=0, le=1_000_000, description="Character offset; use next_offset from the previous page.")] = 0) -> dict:
+        """The complete validated draft for your own succeeded job, in pages of up to 12,000 characters.
+        Join pages in order and check the sha256 (UTF-8 bytes) before using the draft. Drafts still need review."""
+        return guarded(svc().get_full_draft, job_id, _caller(), offset)
 
     @mcp.tool
     async def cancel_job(job_id: Annotated[str, Field(max_length=64)]) -> dict:

@@ -4,7 +4,11 @@ Usage: python scripts/stage_content_context.py --selection /private/selection.js
 Selection: {"role":"jp", "version":"1-draft", "files":[
  {"id":"jp.role", "type":"instruction", "path":"/absolute/role.md", "source":"Hub version/date"},
  {"id":"facts.selected", "type":"business_fact", "path":"/absolute/facts.md", "source":"Hub version/date"}]}
-No globbing, recursive discovery, approval or truncation. All selected text counts toward 16k.
+Skill entries are task-specific excerpts only and must also name their skill, the role's task and
+the SHA-256 of the full source they were cut from:
+ {"id":"jp.skill.hooks", "type":"skill", "path":"/absolute/excerpt.md", "source":"Hub skill v3",
+  "skill":"JP Hook and Headline Rotation", "task":"social-copy", "excerpt":true, "excerpt_of_sha256":"<64 hex>"}
+No globbing, recursive discovery, approval or truncation. All selected text, skills included, counts toward 16k.
 """
 from __future__ import annotations
 import argparse
@@ -15,9 +19,25 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from metricer_relay.content import ROLE_CONTRACTS
+from metricer_relay.content import EXCLUDED_SKILL_WORDS, ROLE_CONTRACTS, ROLE_SKILL_TASKS
 from metricer_relay.config import Limits
 from metricer_relay.registry import ID_RE, load_registry
+
+
+def check_skill_excerpt(role: str, entry: dict) -> None:
+    """A skill file must be a task-specific excerpt for this role's task, never a whole skill or library."""
+    name, task = entry.get("skill"), entry.get("task")
+    if not isinstance(name, str) or not name.strip() or len(name) > 120 or any(c in name for c in "\n\r\x00"):
+        raise ValueError("skill entries must name their skill (a short logical label)")
+    if entry.get("excerpt") is not True:
+        raise ValueError(f"{entry['id']}: select a task-specific skill excerpt, not a full skill or library")
+    if task != ROLE_SKILL_TASKS[role]:
+        raise ValueError(f"{entry['id']}: skill excerpt task must be {ROLE_SKILL_TASKS[role]!r} for role {role}")
+    if any(w in name.lower() for w in EXCLUDED_SKILL_WORDS.get(role, ())):
+        raise ValueError(f"{entry['id']}: {name!r} is not used for {ROLE_SKILL_TASKS[role]} work")
+    digest = entry.get("excerpt_of_sha256")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ValueError(f"{entry['id']}: give excerpt_of_sha256, the verified hash of the full source skill")
 
 
 def stage(selection: dict, destination: Path) -> dict:
@@ -45,6 +65,8 @@ def stage(selection: dict, destination: Path) -> dict:
             raise ValueError('unsupported context type')
         if typ == "personal_fact" and role != "jame-preneur":
             raise ValueError("personal facts cannot be staged for JP or GaryVee")
+        if typ == "skill":
+            check_skill_excerpt(role, entry)
         source = entry['source']
         if not isinstance(source, str) or not source.strip() or len(source) > 300 or any(c in source for c in "\n\r\x00"):
             raise ValueError("source must be a short logical provenance label")
@@ -84,7 +106,10 @@ def stage(selection: dict, destination: Path) -> dict:
     except BaseException:
         shutil.rmtree(scratch)
         raise
-    return {'role':role, 'output_contract':ROLE_CONTRACTS[role], 'context_ids':list(e['id'] for e,_,_ in staged), 'context_chars':chars, 'status':'draft', 'runnable':False}
+    skills = [{'id': e['id'], 'skill': e['skill'], 'task': e['task'], 'excerpt_of_sha256': e['excerpt_of_sha256'], 'chars': n}
+              for e, _, n in staged if e['type'] == 'skill']
+    return {'role':role, 'output_contract':ROLE_CONTRACTS[role], 'context_ids':list(e['id'] for e,_,_ in staged), 'context_chars':chars,
+            'skill_excerpts': skills, 'status':'draft', 'runnable':False}
 
 
 def main():

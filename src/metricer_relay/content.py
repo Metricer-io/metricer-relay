@@ -10,6 +10,10 @@ NOTICE = "DRAFT for Jame review. Not approved for publishing."
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000, strip_whitespace=True)]
 Line = Annotated[str, StringConstraints(min_length=1, max_length=400, strip_whitespace=True)]
 ROLE_CONTRACTS = {"jp": "jp_copy_v1", "garyvee": "gary_design_brief_v1", "jame-preneur": "jame_story_v1"}
+# The one task each role's skill excerpts may serve. Staging accepts only task-specific skill
+# excerpts for that task (never a full skill library), and never a calendar skill for design briefs.
+ROLE_SKILL_TASKS = {"jp": "social-copy", "garyvee": "design-brief", "jame-preneur": "personal-story"}
+EXCLUDED_SKILL_WORDS = {"garyvee": ("calendar",)}
 ROLE_NAMES = {"jp": "JP (copywriter)", "garyvee": "GaryVee (creative brief specialist)", "jame-preneur": "Jame Preneur (personal storywriter)"}
 ROLE_PURPOSES = {
     "jp": "Draft numbered copy options, two distinct three-line captions and separate hashtag sets. Do not pick a winner or generate an image.",

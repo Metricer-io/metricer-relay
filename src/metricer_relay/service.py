@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,8 @@ from .workers.process import run_process
 IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 NOT_FOUND_TASK = "unknown task_id for this caller (tasks are visible only to their owner)"
 NOT_FOUND_JOB = "unknown job_id for this caller (jobs are visible only to their owner)"
+# get_full_draft returns the validated draft in pages of this many characters, so each response stays bounded.
+FULL_DRAFT_PAGE_CHARS = 12_000
 
 
 class RelayError(ValueError):
@@ -262,9 +265,13 @@ class TaskService:
                 self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
                 return
             strategy_path = ws / "out" / "strategy.json"
-            strategy_path.write_text(out.model_dump_json(indent=2), encoding="utf-8")
+            draft = out.model_dump_json(indent=2).encode("utf-8")
+            strategy_path.write_bytes(draft)
+            # The hash of the validated draft: get_full_draft returns the file only while it still matches.
             self.store.finish_job(job_id, "succeeded", result={"artifacts": self._artifacts(ws), "notes": notes,
-                                                               "thread_id": oc.run_id, "model": oc.model, "summary": _summary(out, lim.max_summary_chars)},
+                                                               "thread_id": oc.run_id, "model": oc.model, "summary": _summary(out, lim.max_summary_chars),
+                                                               "full_draft_sha256": hashlib.sha256(draft).hexdigest(),
+                                                               "full_draft_chars": len(draft.decode("utf-8"))},
                                   **base)
         except Exception as e:  # never leave a job silently "running"
             self.store.finish_job(job_id, "failed", error=f"relay error: {type(e).__name__}")
@@ -310,6 +317,36 @@ class TaskService:
                 "model": res.get("model"),
                 "usage": j["usage"] if j["usage"] is not None else "unknown",
                 "review_status": "draft, pending Russell/Jame review" if j["state"] == "succeeded" else None}
+
+    def get_full_draft(self, job_id: str, caller: str, offset: int = 0) -> dict:
+        """The complete validated draft of the caller's own succeeded job, one bounded page at a time.
+        No path is accepted: only the job's out/strategy.json, and only while it matches the hash
+        recorded when Relay validated it."""
+        j = self._job(job_id, caller)
+        if j["state"] != "succeeded":
+            raise RelayError(f"job is {j['state']}; only a succeeded job has a validated draft")
+        want = (j["result"] or {}).get("full_draft_sha256")
+        if not want:
+            raise RelayError("this job has no recorded full draft")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise RelayError("offset must be a non-negative integer")
+        limit = 4 * self.cfg.limits.max_output_bytes  # validated output plus JSON indentation
+        try:
+            fd = os.open(self.workspace(j["task_id"]) / "out" / "strategy.json", os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            raise RelayError("the full draft is no longer available") from None
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit or hashlib.sha256(raw).hexdigest() != want:
+            raise RelayError("the stored draft no longer matches the validated draft; not returned")
+        text = raw.decode("utf-8")
+        if offset > len(text) or (offset == len(text) and text):
+            raise RelayError(f"offset is past the end of the draft ({len(text)} characters)")
+        chunk = text[offset:offset + FULL_DRAFT_PAGE_CHARS]
+        end = offset + len(chunk)
+        return {"job_id": j["id"], "task_id": j["task_id"], "sha256": want, "total_chars": len(text),
+                "offset": offset, "next_offset": end if end < len(text) else None, "complete": end >= len(text),
+                "content": chunk, "review_status": "draft, pending review; not approved for publishing"}
 
     async def cancel_job(self, job_id: str, caller: str) -> dict:
         j = self._job(job_id, caller)
@@ -362,7 +399,7 @@ def _summary(out, max_chars: int) -> dict:
             return full
         # The complete validated draft remains in out/strategy.json. Never silently cut copy.
         summary = {"review_notice": out.review_notice, "truncated": True,
-                   "full_draft_artifact": "out/strategy.json", "content_preview": ""}
+                   "full_draft_artifact": "out/strategy.json", "full_draft_tool": "get_full_draft", "content_preview": ""}
         room = max_chars - len(json.dumps(summary, ensure_ascii=False)) - 20
         # JSON escaping can expand text; bound the final serialised summary, too.
         summary["content_preview"] = encoded[:max(0, room)]
