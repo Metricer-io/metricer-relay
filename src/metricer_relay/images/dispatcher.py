@@ -84,6 +84,7 @@ class ImageDispatcher:
             result.update(state='succeeded',image_sha256=meta['sha256'],width=1080,height=1350,
                           selected_text=render.rendered_text(slide),model=p['model'],
                           usage=evidence['usage'],provider_evidence=evidence,composition=meta,review_status='draft for Jame review; not published')
+            if meta.get('review_warnings'):result['review_warnings']=meta['review_warnings']
         except Exception as e:
             # Never relay provider payloads or private paths into a public error.
             result['error']='image worker failed closed ('+type(e).__name__+'); operator evidence required; not retried'

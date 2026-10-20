@@ -215,3 +215,39 @@ def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monke
     monkeypatch.setattr(jobs, 'read_packet', lambda root, iid, name, owner: json.loads((root / iid / name).read_text()))
     status, raw = q.result(image_id=r['image_id'], caller=policy['caller'])
     assert status['selected_text']['steps'] == DIAGRAM['steps'] and raw.startswith(b'\x89PNG')
+
+
+def synthetic_mascot_assets(tmp_path, mascot):
+    """Private fonts plus a synthetic mascot, so mascot pixels can be checked exactly."""
+    registry = private_assets()
+    entries = json.loads(registry.read_text())['assets']
+    root = tmp_path / 'assets'; root.mkdir(parents=True)
+    out = {}
+    for aid in render.LAYOUT_ASSETS['p3-labelled-steps']:
+        if aid == 'asset.mascot.met':
+            raw = io.BytesIO(); mascot.save(raw, format='PNG'); raw = raw.getvalue()
+        else:
+            raw = (registry.parent / entries[aid]['path']).read_bytes()
+        (root / aid).write_bytes(raw)
+        out[aid] = {'path': aid, 'sha256': hashlib.sha256(raw).hexdigest()}
+    return Assets(root.resolve(), out)
+
+
+def test_met_is_alpha_composited_unaltered_and_opaque_ground_is_reported(tmp_path):
+    from PIL import Image
+    met = Image.new('RGBA', (300, 300), (0, 0, 0, 0))
+    met.paste((99, 91, 255, 255), (60, 60, 240, 240))
+    met.putpixel((150, 150), (12, 200, 40, 255))
+    transparent = synthetic_mascot_assets(tmp_path / 't', met)
+    meta = render.render(png(), dict(STEPS), transparent, tmp_path / 'transparent.png')
+    assert meta['mascot_alpha'] == 'transparent' and meta['review_warnings'] == []
+    with Image.open(tmp_path / 'transparent.png') as image:
+        # 300 -> 150 px at x=862, y=40: the transparent ground leaves the background
+        # untouched and the opaque artwork keeps its exact colour.
+        assert image.getpixel((862 + 5, 45)) == (250, 250, 251)
+        assert image.getpixel((862 + 50, 40 + 50)) == (99, 91, 255)
+    opaque = synthetic_mascot_assets(tmp_path / 'o', Image.new('RGB', (300, 300), (254, 254, 254)))
+    meta = render.render(png(), dict(STEPS), opaque, tmp_path / 'opaque.png')
+    assert meta['mascot_alpha'] == 'opaque' and 'opaque background' in meta['review_warnings'][0]
+    with Image.open(tmp_path / 'opaque.png') as image:
+        assert image.getpixel((862 + 5, 45)) == (254, 254, 254)

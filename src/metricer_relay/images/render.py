@@ -228,7 +228,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     Every rendered word comes from the selected slide; nothing is inferred from the visual
     direction. Clipping is refused instead of dropping words.
     """
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
+    from PIL import Image, ImageDraw, ImageFilter, ImageOps
     Image.MAX_IMAGE_PIXELS = 9_000_000
     heading,description,cta=(slide.get(k,'') for k in ('heading','description','cta'))
     if any(not isinstance(t,str) or len(t)>2000 or '\u2014' in t for t in (heading,description,cta)) or not heading.strip():
@@ -262,7 +262,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     wash=Image.linear_gradient('L').resize((W,H)).point(lambda v:255 if v<121 else max(0,int(255-(v-121)*3.6)))
     canvas=Image.composite(Image.new('RGB',(W,H),'#FAFAFB'),canvas,wash).convert('RGBA')
     typography=Type(assets)
-    mascot_size=104
+    mascot_size=150
     sub_size,sub_lead=40,52
     description_lines=typography.wrap(description,'regular',sub_size,W-2*M) if description else []
     if len(description_lines)>3:raise CompositionError('subheading exceeds three readable lines')
@@ -275,7 +275,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
         lines=typography.balanced(heading,'bold',size,W-2*M,3)
         if not lines:continue
         lead=int(size*1.0)
-        top=56+mascot_size+28 if typography.width(lines[0],'bold',size)>W-2*M-mascot_size-24 else 120
+        top=40+mascot_size+20 if typography.width(lines[0],'bold',size)>W-2*M-mascot_size-24 else 120
         heading_end=top+int(size*.74)+(len(lines)-1)*lead
         sub_end=heading_end+(30+sub_size+(len(description_lines)-1)*sub_lead if description_lines else 0)
         pill_top=sub_end+46
@@ -311,17 +311,14 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     if cta:shapes.rounded_rectangle(x2(bx,cta_top,bx+bw,cta_top+100),radius=52,fill='#635BFF')
     canvas.alpha_composite(shadow.resize((W,H),Image.Resampling.LANCZOS))
     canvas.alpha_composite(layer.resize((W,H),Image.Resampling.LANCZOS))
-    # Original Met is composited as-is; multiply drops its near-white ground without redrawing it.
+    # Original Met is alpha-composited unaltered: no crop, recolour or blend. An opaque
+    # original keeps its own ground and is reported for review instead of being edited.
     with Image.open(io.BytesIO(assets.bytes('asset.mascot.met'))) as mascot:
-        mascot=mascot.convert('RGB')
-        # Trim only the original's blank margin so the artwork itself sets the size.
-        ink=ImageChops.difference(mascot,Image.new('RGB',mascot.size,mascot.getpixel((0,0)))).convert('L').point(lambda v:255 if v>24 else 0).getbbox()
-        if not ink:raise CompositionError('original mascot has no visible artwork')
-        pad=int(max(ink[2]-ink[0],ink[3]-ink[1])*.06)
-        mascot=mascot.crop((max(0,ink[0]-pad),max(0,ink[1]-pad),min(mascot.width,ink[2]+pad),min(mascot.height,ink[3]+pad)))
+        opaque='A' not in mascot.getbands() and 'transparency' not in mascot.info
+        mascot=mascot.convert('RGBA')
+        opaque=opaque or mascot.getchannel('A').getextrema()[0]==255
         mascot.thumbnail((mascot_size,mascot_size),Image.Resampling.LANCZOS)
-        box=(W-M-mascot.width,56,W-M,56+mascot.height)
-        canvas.paste(ImageChops.multiply(canvas.crop(box).convert('RGB'),mascot),box[:2])
+        canvas.alpha_composite(mascot,(W-M-mascot.width,40))
     draw=ImageDraw.Draw(canvas)
     baseline=top+int(size*.74)
     for i,line in enumerate(lines):
@@ -348,6 +345,8 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
               'font_sha256':{a:assets.entries[a]['sha256'] for a in sorted(typography.coverage)},
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
+              'mascot_alpha':'opaque' if opaque else 'transparent',
+              'review_warnings':['original Met has an opaque background; composited unaltered, a transparent original is needed'] if opaque else [],
               'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}
     destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
     destination.with_suffix('.json').chmod(0o600)

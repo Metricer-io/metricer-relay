@@ -173,4 +173,6 @@ class ImageJobs:
         if r.get('selected_text')!=rendered_text(b['slide']):
             raise ValueError('image copy differs from the inspected selection')
         with self.connect() as c:c.execute('UPDATE image_jobs SET state=? WHERE id=?',('succeeded',image_id))
-        return {k:r[k] for k in ('image_id','state','image_sha256','width','height','selected_text','model','usage','review_status')},raw
+        out={k:r[k] for k in ('image_id','state','image_sha256','width','height','selected_text','model','usage','review_status')}
+        if r.get('review_warnings'):out['review_warnings']=r['review_warnings']
+        return out,raw
