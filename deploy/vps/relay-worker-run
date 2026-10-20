@@ -19,6 +19,13 @@
 #   relay-worker-run check [codex|claude]     (readiness: no model call; see check_all)
 #   relay-worker-run login api-key|device     (root only, never via sudo: the dedicated Codex login)
 #   relay-worker-run login claude [console]   (root only: the dedicated Claude login)
+#   relay-worker-run egress up|down|status    (root only: provider-only egress proxies)
+#
+# Provider-only egress (EGRESS_MODE=log|enforce; default off = the direct relay-worker bridge):
+# main-profile workers join an internal network per family (relay-egress-net-codex/-claude) with
+# no route out. Their only exit is that family's proxy container (relay-egress-codex/-claude,
+# pinned image, egress_proxy.py) via HTTPS_PROXY. The proxy sits on the relay-worker bridge, so
+# the host firewall still applies. log = allow and record; enforce = EGRESS_ALLOW_<FAMILY> only.
 #
 # Integration profile: when the sudo caller is IT_SUDO_USER (the internet-facing MCP service for
 # Grokbot), the helper uses IT_DATA_DIR and IT_UID/IT_GID instead, runs ONLY the fake backends,
@@ -35,7 +42,7 @@ if [[ -z "${SUDO_USER:-}" && -n "${RELAY_WORKER_CONF:-}" ]]; then CONF=$RELAY_WO
 die() { echo "relay-worker-run: $*" >&2; exit 2; }
 
 # --- config: KEY=VALUE lines, known keys only, never sourced -------------------------
-KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET IT_SUDO_USER IT_DATA_DIR IT_UID IT_GID"
+KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET IT_SUDO_USER IT_DATA_DIR IT_UID IT_GID EGRESS_MODE IMAGE_EGRESS_PROXY IMAGE_EGRESS_PROXY_ID EGRESS_ALLOW_CODEX EGRESS_ALLOW_CLAUDE"
 for k in $KEYS; do unset "C_$k"; done   # values come from the config file only
 [[ -f "$CONF" ]] || die "missing config $CONF"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -52,6 +59,18 @@ done
 DOCKER=${C_DOCKER}
 C_BLOCKED_TARGETS=${C_BLOCKED_TARGETS:-}; C_ALLOWED_TARGET=${C_ALLOWED_TARGET:-}
 C_CLAUDE_CRED_DIR=${C_CLAUDE_CRED_DIR:-}; C_CLAUDE_ALLOWED_TARGET=${C_CLAUDE_ALLOWED_TARGET:-}
+C_EGRESS_MODE=${C_EGRESS_MODE:-off}
+case "${C_EGRESS_MODE}" in
+  off) ;;
+  log|enforce)
+    [[ -n "${C_IMAGE_EGRESS_PROXY:-}" && -n "${C_IMAGE_EGRESS_PROXY_ID:-}" ]] || die "EGRESS_MODE=${C_EGRESS_MODE} needs IMAGE_EGRESS_PROXY and its pinned ID"
+    if [[ "${C_EGRESS_MODE}" == enforce ]]; then
+      [[ -n "${C_EGRESS_ALLOW_CODEX:-}" && -n "${C_EGRESS_ALLOW_CLAUDE:-}" ]] || die "EGRESS_MODE=enforce needs EGRESS_ALLOW_CODEX and EGRESS_ALLOW_CLAUDE"
+    fi ;;
+  *) die "EGRESS_MODE must be off, log or enforce" ;;
+esac
+egress_net()   { echo "relay-egress-net-$1"; }
+egress_proxy() { echo "relay-egress-$1"; }
 
 # --- profile: who is calling (sudo sets SUDO_USER; it cannot be chosen by the caller) ---------
 CALLER=${SUDO_USER:-}
@@ -113,6 +132,23 @@ cred_flags() {  # <family>
   fi
 }
 
+# Integration containers: no network at all. Main profile: the relay-worker bridge, or with
+# provider-only egress the family's internal network (no route out; proxy only).
+worker_network() {  # <family>
+  if [[ $PROFILE == it ]]; then echo none
+  elif [[ "${C_EGRESS_MODE}" != off ]]; then egress_net "$1"
+  else echo "${C_NETWORK}"; fi
+}
+
+# The family's proxy must be running from the pinned image on a truly internal network.
+egress_ready() {  # <family>
+  local net state
+  net=$("$DOCKER" network inspect "$(egress_net "$1")" --format '{{.Internal}}' 2>/dev/null) || return 1
+  [[ "$net" == true ]] || return 1
+  state=$("$DOCKER" inspect --format '{{.State.Running}} {{.Image}} {{index .Config.Labels "metricer-relay.egress"}}' "$(egress_proxy "$1")" 2>/dev/null) || return 1
+  [[ "$state" == "true ${C_IMAGE_EGRESS_PROXY_ID} $1" ]]
+}
+
 run_flags() {  # <task_id> <task_dir> <family>
   printf '%s\n' \
     run --rm -i --init --name "relay-$1" --hostname relay-worker \
@@ -121,7 +157,7 @@ run_flags() {  # <task_id> <task_dir> <family>
     --read-only --cap-drop ALL --security-opt no-new-privileges=true \
     --pids-limit "${C_PIDS}" --memory "${C_MEMORY}" --memory-swap "${C_MEMORY}" --cpus "${C_CPUS}" \
     --ulimit nofile=1024:1024 --stop-timeout 5 \
-    --network "$( [[ $PROFILE == it ]] && echo none || echo "${C_NETWORK}" )" \
+    --network "$(worker_network "$3")" \
     --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=64m,mode=0700,uid=${OWNER_UID},gid=${OWNER_GID}" \
     --mount "type=bind,src=$2,dst=/work,readonly" \
     --mount "type=bind,src=$2/out,dst=/work/out" \
@@ -129,6 +165,10 @@ run_flags() {  # <task_id> <task_dir> <family>
   if [[ $PROFILE == it ]]; then   # fake workers only: no login folder, no login variables
     printf '%s\n' --env LANG=C.UTF-8 --env NO_COLOR=1
     return
+  fi
+  if [[ "${C_EGRESS_MODE}" != off ]]; then   # the family's proxy is the only way out
+    local proxy="http://$(egress_proxy "$3"):3128"
+    printf '%s\n' --env "HTTPS_PROXY=$proxy" --env "https_proxy=$proxy" --env NO_PROXY= --env no_proxy=
   fi
   if [[ "$3" == claude ]]; then
     printf '%s\n' --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp --env LANG=C.UTF-8 --env NO_COLOR=1 \
@@ -168,6 +208,9 @@ cmd_run() {
   owned_dir "$dir" || die "task folder missing, a symlink, or not owned by the relay user"
   owned_dir "$dir/out" || die "task out folder missing, a symlink, or not owned by the relay user"
   [[ $PROFILE == it ]] || cred_ok "$family" || die "dedicated credentials missing, a symlink, readable by others, or not owned by the relay user"
+  if [[ $PROFILE == main && "${C_EGRESS_MODE}" != off ]]; then
+    egress_ready "$family" || die "egress proxy for $family is not running from its pinned image on an internal network (relay-worker-run egress up)"
+  fi
   read -r image image_id <<<"$(image_for "$backend")"
   verify_image "$image" "$image_id"
   flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" "$family")
@@ -220,8 +263,14 @@ echo "only_expected_mounts $( [ -z "$extra" ] && echo ok || echo fail ) ${extra:
 grep -qs "/etc/ssl" /proc/self/mountinfo && echo "no_host_tls_store fail host /etc/ssl mounted" || echo "no_host_tls_store ok image CA bundle only"
 bad=""; for target in $BLOCKED; do h=${target%:*}; p=${target##*:}; [ "$(t "$h" "$p")" = open ] && bad="$bad $target"; done
 echo "egress_blocked $( [ -z "$bad" ] && echo ok || echo fail )${bad:- all blocked}"
+pc() { exec 4<>/dev/tcp/$PROXY/3128 2>/dev/null || { echo none; return; }; printf "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n" "$1" "$1" >&4; code=none; read -t 8 -r _ code _ <&4; exec 4<&-; echo "${code:-none}"; }
 h=${ALLOWED%:*}; p=${ALLOWED##*:}
-if [ "${NETWORK_POLICY:-https}" = none ]; then
+if [ "${NETWORK_POLICY:-https}" = proxy ]; then
+  echo "egress_https $( [ "$(t "$h" "$p")" = blocked ] && echo ok || echo fail ) direct $ALLOWED must be blocked (proxy only)"
+  a=$(pc "$ALLOWED"); echo "egress_proxy_allowed $( [ "$a" = 200 ] && echo ok || echo fail ) $ALLOWED via $PROXY -> $a"
+  want=$( [ "$EGRESS_MODE" = enforce ] && echo 403 || echo 200 ); d=$(pc example.com:443)
+  echo "egress_proxy_unlisted $( [ "$d" = "$want" ] && echo ok || echo fail ) example.com:443 via $PROXY -> $d (want $want in $EGRESS_MODE mode)"
+elif [ "${NETWORK_POLICY:-https}" = none ]; then
   echo "egress_https $( [ "$(t "$h" "$p")" = blocked ] && echo ok || echo fail ) $ALLOWED must be blocked"
   interfaces=$(ls -1 /sys/class/net 2>/dev/null) || interfaces=unknown
   echo "network_none $( [ "$interfaces" = lo ] && echo ok || echo fail ) interfaces=$interfaces"
@@ -256,6 +305,15 @@ check_all() {  # [codex|claude]
       || result credentials false "${C_CRED_DIR} (or its auth.json) missing, symlink, readable by others, or not owned by uid ${C_RUN_UID}"
   fi
   owned_dir "${C_DATA_DIR}" && result data_dir true "${C_DATA_DIR}" || result data_dir false "${C_DATA_DIR} missing or not owned by uid ${C_RUN_UID}"
+  local policy=(--env NETWORK_POLICY=https)
+  if [[ "${C_EGRESS_MODE}" == off ]]; then
+    result egress_mode true "off: workers use the relay-worker bridge directly (any public HTTPS)"
+  else
+    result egress_mode true "${C_EGRESS_MODE}: workers reach the internet only through $(egress_proxy "$fam")"
+    egress_ready "$fam" && result egress_proxy true "$(egress_proxy "$fam") running from ${C_IMAGE_EGRESS_PROXY_ID}; $(egress_net "$fam") is internal" \
+      || result egress_proxy false "$(egress_proxy "$fam") not running from its pinned image, or $(egress_net "$fam") is not internal (relay-worker-run egress up)"
+    policy=(--env NETWORK_POLICY=proxy --env "PROXY=$(egress_proxy "$fam")" --env "EGRESS_MODE=${C_EGRESS_MODE}")
+  fi
 
   # Isolation probe and worker checks in containers with the real worker flags.
   local task="task_00000000000000000000" dir="${C_DATA_DIR}/tasks/task_00000000000000000000" main
@@ -271,7 +329,7 @@ check_all() {  # [codex|claude]
     [[ -n "$name" ]] || continue
     [[ "$status" == ok ]] && ok=true || ok=false
     result "$name" "$ok" "$detail"
-  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=$allowed" \
+  done < <("$DOCKER" "${flags[@]}" --entrypoint /bin/bash "${policy[@]}" --env "BLOCKED=${C_BLOCKED_TARGETS//,/ }" --env "ALLOWED=$allowed" \
              --env "CREDS=$creds" --env "OTHER_CREDS=$other" "$image_id" -c "$PROBE" </dev/null 2>/dev/null || echo "probe fail container did not run")
   if [[ $fam == claude ]]; then
     check_claude "$image_id"
@@ -329,8 +387,14 @@ check_codex() {  # <image id>; uses $flags
 # Claude: version, login state (method only, never the account), and provider TLS. The TLS check
 # runs in the claude-fake image (same image plus python3) with the worker's flags: one unauthenticated
 # HEAD https://api.anthropic.com/ with certificate verification on. No credentials, no prompt, no inference.
-TLS_PROBE='import http.client, ssl, sys
-c = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=10, context=ssl.create_default_context())
+TLS_PROBE='import http.client, os, ssl, sys, urllib.parse
+proxy = os.environ.get("HTTPS_PROXY")
+if proxy:  # provider-only egress: tunnel through the family proxy; TLS stays end to end
+    u = urllib.parse.urlsplit(proxy)
+    c = http.client.HTTPSConnection(u.hostname, u.port, timeout=10, context=ssl.create_default_context())
+    c.set_tunnel("api.anthropic.com", 443)
+else:
+    c = http.client.HTTPSConnection("api.anthropic.com", 443, timeout=10, context=ssl.create_default_context())
 try:
     c.request("HEAD", "/"); print("ok HTTP", c.getresponse().status, "TLS verified")
 except Exception as e:
@@ -382,11 +446,49 @@ cmd_login() {
   esac
 }
 
+# Provider-only egress proxies (root only, never through sudo): one per family, pinned image,
+# EGRESS_MODE and EGRESS_ALLOW_<FAMILY> from worker.conf. `down` removes proxies and networks.
+cmd_egress() {
+  [[ $EUID -eq 0 && -z "${SUDO_USER:-}" ]] || die "egress must be run directly as root, not through sudo"
+  local fam net name allow
+  case "${1:-}" in
+    up)
+      [[ "${C_EGRESS_MODE}" != off ]] || die "set EGRESS_MODE=log or enforce in worker.conf first"
+      verify_image "${C_IMAGE_EGRESS_PROXY}" "${C_IMAGE_EGRESS_PROXY_ID}"
+      for fam in codex claude; do
+        net=$(egress_net "$fam"); name=$(egress_proxy "$fam")
+        [[ $fam == codex ]] && allow=${C_EGRESS_ALLOW_CODEX:-} || allow=${C_EGRESS_ALLOW_CLAUDE:-}
+        "$DOCKER" network inspect "$net" >/dev/null 2>&1 || "$DOCKER" network create --internal --driver bridge \
+          --label "metricer-relay.egress=$fam" "$net" >/dev/null
+        [[ "$("$DOCKER" network inspect "$net" --format '{{.Internal}}')" == true ]] || die "$net exists but is not internal"
+        "$DOCKER" rm -f "$name" >/dev/null 2>&1 || true
+        "$DOCKER" run -d --name "$name" --hostname "$name" --restart unless-stopped --label "metricer-relay.egress=$fam" \
+          --user 65534:65534 --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+          --memory 128m --memory-swap 128m --cpus 0.5 --pids-limit 64 --log-opt max-size=10m --log-opt max-file=3 \
+          --network "${C_NETWORK}" --env "EGRESS_MODE=${C_EGRESS_MODE}" --env "EGRESS_ALLOW=$allow" --env "EGRESS_FAMILY=$fam" \
+          "${C_IMAGE_EGRESS_PROXY_ID}" >/dev/null
+        "$DOCKER" network connect "$net" "$name"
+        echo "$name up ($C_EGRESS_MODE${allow:+; allow $allow})"
+      done ;;
+    down)
+      for fam in codex claude; do
+        "$DOCKER" rm -f "$(egress_proxy "$fam")" >/dev/null 2>&1 || true
+        "$DOCKER" network rm "$(egress_net "$fam")" >/dev/null 2>&1 || true
+      done
+      echo "egress proxies and networks removed (set EGRESS_MODE=off before running workers)" ;;
+    status)
+      echo "mode ${C_EGRESS_MODE}"
+      for fam in codex claude; do egress_ready "$fam" && echo "$fam ready" || echo "$fam not ready"; done ;;
+    *) die "usage: egress up|down|status" ;;
+  esac
+}
+
 case "${1:-}" in
+  egress) shift; cmd_egress "$@" ;;
   run)   shift; cmd_run "$@" ;;
   login) shift; cmd_login "$@" ;;
   kill)  shift; cmd_kill "$@" ;;
   list)  cmd_list ;;
   check) shift; check_all "$@" ;;
-  *) die "usage: run|kill|list|check|login" ;;
+  *) die "usage: run|kill|list|check|login|egress" ;;
 esac

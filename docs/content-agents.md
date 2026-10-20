@@ -143,11 +143,12 @@ to a real worker in this branch. Existing Russell network policy is unchanged.
 The fake integration containers remain offline under the existing deployed helper;
 no production firewall or route was changed by these draft corrections.
 
-**Follow-up only, not built:** a provider-only egress proxy for real workers. Its
-design is in `docs/review/integration-network-egress.md`: an internal network, a
-hostname-allowlisted CONNECT proxy, and log-only mode first. The hostname list must
-be measured in one approved real run per worker family before it is enforced. Until
-then, the hard block above stays in place.
+**Provider-only egress: implemented, not deployed or enabled.** The helper supports
+`EGRESS_MODE=off|log|enforce` (see `docs/review/integration-network-egress.md`): real
+workers on a per-family internal network whose only exit is a pinned CONNECT proxy that
+checks host, port 443, public addresses and TLS SNI. The default is `off`. The hostname
+list must be confirmed in log mode with an approved real run before `enforce`. Until a
+reviewed activation path requires enforce mode, the hard block above stays in place.
 
 Owner rulings recorded 20 Oct: Jame confirms **11+ years** and approves the Sinar
 font licence. Keep the original licence note/provenance unchanged. The user

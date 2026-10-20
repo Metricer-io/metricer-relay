@@ -365,3 +365,142 @@ def test_deployment_and_worker_config_changes_reject_authorization(tmp_path, mon
     cfg.write_text("changed")
     with pytest.raises(ValueError, match="deployment changed"):
         op.check_deployment(a)
+
+
+# --- global one-time lock and deployment-matched Claude fake validation ---------------------
+
+@pytest.fixture
+def real_mode(setup_handoff, monkeypatch, tmp_path):
+    """Real-mode plumbing with every external effect stubbed: no model, no helper, no deployment."""
+    ckpt = tmp_path / "checkpoints"
+    ckpt.mkdir(mode=0o755)
+    baseline = {n: f"{n} baseline\n".encode() for n in ("checkpoint3-real-run.started", "checkpoint3-claude-real-run.started")}
+    for n, b in baseline.items():
+        (ckpt / n).write_bytes(b)
+    monkeypatch.setattr(op, "CKPT_DIR", ckpt)
+    monkeypatch.setattr(op, "check_deployment", lambda a: None)
+    monkeypatch.setattr(op, "child_json", lambda action, req: {"subscription_login": True})
+    checks = []
+    monkeypatch.setattr(op, "require_claude_validation", lambda: checks.append("checked"))
+    monkeypatch.setattr(op, "stop_private", lambda a, proc: None)
+    from metricer_relay.workers.fake_claude import strategy
+    fake = tmp_path / "fake_child.py"
+    fake.write_text("import json\nprint(" + repr(json.dumps({"state": "succeeded", "strategy": strategy(h.CONTEXT_IDS),
+                                                               "usage": {"synthetic": True}, "model": "claude-sonnet-5-5"})) + ")\n")
+    monkeypatch.setattr(op, "child_command", lambda action, req: [sys.executable, str(fake)])
+    return {"cfg": setup_handoff, "ckpt": ckpt, "baseline": baseline, "checks": checks}
+
+
+async def _real_round(svc, key):
+    tid = submit(svc, key=key, worker="claude", caller="oauth:tim", objective=h.OBJECTIVE, ids=h.CONTEXT_IDS)
+    m = svc.inspect_context(tid, "oauth:tim")
+    d, a = grant(svc, tid, m, mode="claude")
+    runner = asyncio.create_task(asyncio.to_thread(op.run, svc.cfg, tid, sha256(canonical(a)), True))
+    for _ in range(200):
+        if (d / "armed.json").exists() or runner.done():
+            break
+        await asyncio.sleep(0.01)
+    return tid, m, d, a, runner
+
+
+async def test_real_handoff_claims_the_global_lock_once(real_mode):
+    svc = TaskService(real_mode["cfg"])
+    try:
+        tid, m, d, a, runner = await _real_round(svc, "live-handoff-0001")
+        j = await svc.start_job(tid, m["manifest_hash"], "oauth:tim")
+        await runner
+        await svc.wait(j["job_id"], "oauth:tim")
+        lock = real_mode["ckpt"] / op.LIVE_HANDOFF_LOCK
+        assert lock.read_text().startswith(f"task={tid}\napproval_sha256={sha256(canonical(a))}\n")
+        assert real_mode["checks"] == ["checked", "checked"]  # before arming and again before launch
+        # A freshly prepared, separately approved task cannot become a second live run.
+        tid2, m2, d2, a2, runner2 = await _real_round(svc, "live-handoff-0002")
+        with pytest.raises(ValueError, match="already been used"):
+            await runner2
+        assert not (d2 / "armed.json").exists() and not (d2 / "spent").exists()
+        for n, b in real_mode["baseline"].items():
+            assert (real_mode["ckpt"] / n).read_bytes() == b  # existing real-run locks untouched
+    finally:
+        await svc.aclose()
+
+
+async def test_real_handoff_refused_without_matching_claude_validation(real_mode, monkeypatch):
+    def stale():
+        raise ValueError("Claude fake validation does not match this deployment")
+    monkeypatch.setattr(op, "require_claude_validation", stale)
+    svc = TaskService(real_mode["cfg"])
+    try:
+        tid, m, d, a, runner = await _real_round(svc, "live-handoff-0003")
+        with pytest.raises(ValueError, match="does not match this deployment"):
+            await runner
+        assert not (d / "armed.json").exists() and not (real_mode["ckpt"] / op.LIVE_HANDOFF_LOCK).exists()
+    finally:
+        await svc.aclose()
+
+
+async def test_validation_changing_before_launch_launches_nothing(real_mode, monkeypatch):
+    calls = []
+    def second_fails():
+        calls.append(1)
+        if len(calls) > 1:
+            raise ValueError("Claude fake validation does not match this deployment")
+    monkeypatch.setattr(op, "require_claude_validation", second_fails)
+    launched = []
+    monkeypatch.setattr(op, "child_command", lambda action, req: launched.append(action) or [sys.executable, "-c", "pass"])
+    svc = TaskService(real_mode["cfg"])
+    try:
+        tid, m, d, a, runner = await _real_round(svc, "live-handoff-0004")
+        await svc.start_job(tid, m["manifest_hash"], "oauth:tim")
+        with pytest.raises(ValueError, match="does not match"):
+            await runner
+        assert not launched and not (d / "spent").exists() and not (real_mode["ckpt"] / op.LIVE_HANDOFF_LOCK).exists()
+    finally:
+        await svc.aclose()
+
+
+def test_claim_refuses_untrusted_checkpoint_folder(real_mode):
+    real_mode["ckpt"].chmod(0o777)
+    with pytest.raises(ValueError, match="not writable by others"):
+        op.claim_live_handoff("task_x", "0" * 64)
+    real_mode["ckpt"].chmod(0o755)
+    op.claim_live_handoff("task_x", "0" * 64)
+    with pytest.raises(ValueError, match="already been used"):
+        op.claim_live_handoff("task_y", "1" * 64)
+
+
+async def test_fake_mode_neither_needs_nor_claims_the_live_lock(real_mode, monkeypatch):
+    def forbidden(*_a):
+        raise AssertionError("fake plumbing must not check or claim the live lock")
+    monkeypatch.setattr(op, "require_claude_validation", forbidden)
+    monkeypatch.setattr(op, "claim_live_handoff", forbidden)
+    (real_mode["ckpt"] / op.LIVE_HANDOFF_LOCK).write_text("used\n")  # even after the live run, fake validation works
+    svc = TaskService(real_mode["cfg"])
+    try:
+        tid, m = create(svc)
+        d, a = grant(svc, tid, m)  # mode fake
+        runner = asyncio.create_task(asyncio.to_thread(op.run, svc.cfg, tid, sha256(canonical(a)), False))
+        for _ in range(200):
+            if (d / "armed.json").exists():
+                break
+            await asyncio.sleep(0.01)
+        j = await svc.start_job(tid, m["manifest_hash"], "oauth:tim")
+        await runner
+        await svc.wait(j["job_id"], "oauth:tim")
+        assert svc.get_result(j["job_id"], "oauth:tim")["state"] == "succeeded"
+        assert (real_mode["ckpt"] / op.LIVE_HANDOFF_LOCK).read_text() == "used\n"
+    finally:
+        await svc.aclose()
+
+
+@pytest.mark.parametrize("record_ok", [True, False])
+def test_claude_validation_uses_the_checkpoint_record_check(tmp_path, monkeypatch, record_ok):
+    common = tmp_path / "common.sh"
+    common.write_text('CKPT2_CLAUDE=/var/lib/metricer-relay/checkpoints/checkpoint2-claude-fake-validation.passed\n'
+                      'require_checkpoint2() { [[ "$1" == "$CKPT2_CLAUDE" ]] || exit 9; '
+                      + ('echo ok; }\n' if record_ok else 'echo "STOPPED: re-run checkpoint 2 for the current deployment" >&2; exit 1; }\n'))
+    monkeypatch.setattr(op, "COMMON", common)
+    if record_ok:
+        op.require_claude_validation()
+    else:
+        with pytest.raises(ValueError, match="re-run checkpoint 2"):
+            op.require_claude_validation()

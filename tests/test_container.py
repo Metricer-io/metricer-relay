@@ -422,7 +422,7 @@ IT_GID={gid}
         r = subprocess.run(["/bin/bash", str(HELPER), *args], capture_output=True, text=True, env=env)
         return r, log.read_text().splitlines()
 
-    return {"run": run, "task": task, "it": it, "main": main, "uid": uid, "gid": gid}
+    return {"run": run, "task": task, "it": it, "main": main, "uid": uid, "gid": gid, "conf": conf}
 
 
 def test_integration_profile_runs_fake_workers_without_credentials(it_env):
@@ -492,3 +492,141 @@ def test_network_probe_requires_blocked_https_and_loopback_only_for_integration(
             assert f"network_none {expected_none} " in r.stdout
         else:
             assert "network_none" not in r.stdout
+
+
+def test_proxy_probe_requires_no_direct_route_and_mode_matched_proxy_answers():
+    # Real-worker egress (EGRESS_MODE log|enforce): direct HTTPS blocked, provider via the proxy,
+    # an unlisted host refused only when enforcing.
+    helper = HELPER.read_text()
+    start = helper.index('h=${ALLOWED%:*}; p=${ALLOWED##*:}\nif ')
+    probe = helper[start:helper.index("\n'\n", start)]
+    for mode, direct, allowed, unlisted, want in [
+        ("enforce", "blocked", "200", "403", {"egress_https": "ok", "egress_proxy_allowed": "ok", "egress_proxy_unlisted": "ok"}),
+        ("log", "blocked", "200", "200", {"egress_https": "ok", "egress_proxy_allowed": "ok", "egress_proxy_unlisted": "ok"}),
+        ("enforce", "open", "200", "403", {"egress_https": "fail"}),
+        ("enforce", "blocked", "none", "403", {"egress_proxy_allowed": "fail"}),
+        ("enforce", "blocked", "200", "200", {"egress_proxy_unlisted": "fail"}),
+        ("log", "blocked", "200", "403", {"egress_proxy_unlisted": "fail"}),
+    ]:
+        env = {"NETWORK_POLICY": "proxy", "PROXY": "relay-egress-claude", "EGRESS_MODE": mode, "REACHABLE": direct,
+               "ALLOWED": "api.anthropic.com:443", "A": allowed, "U": unlisted}
+        script = ('t() { echo "$REACHABLE"; }; '
+                  'pc() { [ "$1" = "$ALLOWED" ] && echo "$A" || echo "$U"; };\n' + probe)
+        out = subprocess.run(["/bin/bash", "-c", script], env=env, capture_output=True, text=True, check=True).stdout
+        for name, verdict in want.items():
+            assert f"{name} {verdict} " in out, (mode, name, out)
+        assert "network_none" not in out
+
+
+# --- provider-only egress (main profile, EGRESS_MODE=log|enforce) ---------------------------------
+
+PROXY_ID = "sha256:" + "e" * 64
+EGRESS_CONF = f"EGRESS_MODE={{mode}}\nIMAGE_EGRESS_PROXY=metricer-relay-worker:egress-proxy\nIMAGE_EGRESS_PROXY_ID={PROXY_ID}\n" \
+              "EGRESS_ALLOW_CODEX=chatgpt.com\nEGRESS_ALLOW_CLAUDE=api.anthropic.com\n"
+
+
+@pytest.fixture
+def egress_env(helper_env, tmp_path):
+    """helper_env plus a docker stub that reports the egress network and proxy state from files."""
+    h = helper_env
+    state = tmp_path / "egress"
+    state.mkdir()
+    log = h["log"]
+    docker = _exe(tmp_path / "docker", f'''#!/bin/bash
+printf '%s\\n' "$@" > {log}
+case "$1" in
+  image) echo "sha256:{'a' * 64}" ;;
+  network) [[ -f {state}/net-${{3}} ]] && cat {state}/net-${{3}} || exit 1 ;;
+  inspect) n=${{@: -1}}; [[ -f {state}/ctr-$n ]] && cat {state}/ctr-$n || exit 1 ;;
+  ps) echo {h["task"]} ;;
+esac
+''')
+
+    def ready(fam, internal="true", running="true", image=PROXY_ID, label=None):
+        (state / f"net-relay-egress-net-{fam}").write_text(internal + "\n")
+        (state / f"ctr-relay-egress-{fam}").write_text(f"{running} {image} {label or fam}\n")
+
+    def conf(mode, extra=""):
+        h["conf"].write_text(h["conf"].read_text().split("EGRESS_MODE=")[0] + EGRESS_CONF.format(mode=mode) + extra)
+
+    return {**h, "ready": ready, "conf_mode": conf, "state": state}
+
+
+def _env_of(argv):
+    return [argv[i + 1] for i, a in enumerate(argv) if a == "--env"]
+
+
+def test_egress_off_keeps_the_direct_bridge_and_no_proxy(egress_env):
+    h = egress_env
+    h["conf_mode"]("off")
+    r, argv = h["run"]("run", h["task"], "codex", "--", "/usr/local/bin/codex")
+    assert r.returncode == 0, r.stderr
+    assert argv[argv.index("--network") + 1] == "relay-worker"
+    assert not any("PROXY" in e.upper() for e in _env_of(argv))
+
+
+@pytest.mark.parametrize("mode", ["log", "enforce"])
+@pytest.mark.parametrize("backend,argv0,fam", [("codex", "/usr/local/bin/codex", "codex"),
+                                               ("claude", "/usr/local/bin/claude", "claude")])
+def test_egress_puts_real_workers_on_the_internal_network_behind_their_proxy(egress_env, mode, backend, argv0, fam):
+    h = egress_env
+    h["conf_mode"](mode)
+    h["ready"]("codex")
+    h["ready"]("claude")
+    r, argv = h["run"]("run", h["task"], backend, "--", argv0)
+    assert r.returncode == 0, r.stderr
+    assert argv[argv.index("--network") + 1] == f"relay-egress-net-{fam}" and argv.count("--network") == 1
+    env = _env_of(argv)
+    proxy = f"http://relay-egress-{fam}:3128"
+    assert f"HTTPS_PROXY={proxy}" in env and f"https_proxy={proxy}" in env
+    assert "NO_PROXY=" in env and "no_proxy=" in env
+    assert not any(e.startswith(("HTTP_PROXY", "http_proxy", "ALL_PROXY")) for e in env)
+
+
+@pytest.mark.parametrize("broken", [
+    {"internal": "false"}, {"running": "false"}, {"image": "sha256:" + "f" * 64}, {"label": "claude"}, "missing"])
+def test_egress_refuses_to_run_without_a_ready_pinned_proxy(egress_env, broken):
+    h = egress_env
+    h["conf_mode"]("enforce")
+    if broken != "missing":
+        h["ready"]("codex", **broken)
+    r, argv = h["run"]("run", h["task"], "codex", "--", "/usr/local/bin/codex")
+    assert r.returncode != 0 and "egress proxy for codex" in r.stderr
+    assert "run" not in argv  # docker run never invoked
+
+
+@pytest.mark.parametrize("extra,needle", [
+    ("", None),
+    ("EGRESS_MODE=bogus\n", "must be off, log or enforce"),
+    ("EGRESS_ALLOW_CODEX=*.openai.com\n", "bad config line"),
+])
+def test_egress_config_is_validated(egress_env, tmp_path, extra, needle):
+    h = egress_env
+    base = h["conf"].read_text().split("EGRESS_MODE=")[0]
+    ok = ("run", h["task"], "codex", "--", "/usr/local/bin/codex")
+    if needle is None:  # enforce without allowlists, and log/enforce without the pinned proxy image
+        h["conf"].write_text(base + "EGRESS_MODE=enforce\nIMAGE_EGRESS_PROXY=p\nIMAGE_EGRESS_PROXY_ID=" + PROXY_ID + "\n")
+        assert "needs EGRESS_ALLOW_CODEX and EGRESS_ALLOW_CLAUDE" in h["run"](*ok)[0].stderr
+        h["conf"].write_text(base + "EGRESS_MODE=log\n")
+        assert "needs IMAGE_EGRESS_PROXY and its pinned ID" in h["run"](*ok)[0].stderr
+        return
+    h["conf"].write_text(base + EGRESS_CONF.format(mode="enforce") + extra)
+    assert needle in h["run"](*ok)[0].stderr
+
+
+def test_egress_command_is_root_only_and_never_through_sudo(egress_env):
+    h = egress_env
+    h["conf_mode"]("log")
+    for sub in ("up", "down", "status"):
+        r, _ = h["run"]("egress", sub)
+        assert r.returncode != 0 and "directly as root" in r.stderr
+
+
+def test_integration_profile_stays_without_network_when_egress_is_on(it_env):
+    h = it_env
+    h["conf"].write_text(h["conf"].read_text() + EGRESS_CONF.format(mode="enforce"))
+    r, argv = h["run"]("run", h["task"], "fake", "--", "/usr/bin/python3", "-I", "/opt/relay-fake/fake_codex.py")
+    assert r.returncode == 0, r.stderr
+    run = argv[argv.index("run"):]
+    assert run[run.index("--network") + 1] == "none" and run.count("--network") == 1
+    assert not any("PROXY" in e for e in _env_of(run))

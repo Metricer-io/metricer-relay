@@ -89,4 +89,27 @@ check for orphan processes/containers using the existing readiness checks.
 
 Deploy with the normal release scripts and refresh both fake validations. For fake
 handoff validation, test the public flow with mode fake only. Do not create/arm a real
-authorization as part of deployment. Provider-only proxy remains separate follow-up.
+authorization as part of deployment.
+
+## One live handoff, ever (global guard)
+
+A real (`--mode claude`) run needs two more checks, in addition to the per-task approval:
+
+- **Deployment-matched Claude fake validation.** Before checking the child and again just
+  before consuming the approval, the operator runs the deployment's own
+  `require_checkpoint2 "$CKPT2_CLAUDE"` check. If the helper, images, configs, sudoers or
+  release changed since the last `validate-fake.sh claude`, the run is refused and nothing
+  launches.
+- **Global one-time lock.** Just before launch the operator creates
+  `/var/lib/metricer-relay/checkpoints/checkpoint3-grokbot-claude-handoff.started`
+  (exclusive create, no symlinks, root-owned folder only) recording the task and approval
+  SHA. If that file exists, every later real handoff is refused, for any task. Nothing in
+  the code removes it; a second live test needs a deliberate root decision.
+
+This lock is separate from the two baseline run locks (`checkpoint3-real-run.started`,
+`checkpoint3-claude-real-run.started`), which the handoff neither reads as permission nor
+changes. `--mode fake` needs neither check and never creates the lock.
+
+Provider-only egress (`EGRESS_MODE`, see `docs/review/integration-network-egress.md`)
+applies to the private Claude worker when enabled; with `EGRESS_MODE=off` it keeps the
+validated direct bridge.

@@ -31,6 +31,8 @@ CKPT3="$CKPT_DIR/checkpoint3-real-run.started"
 # The Claude worker has its own pair (C2/C3): a Codex validation never unlocks a Claude run.
 CKPT2_CLAUDE="$CKPT_DIR/checkpoint2-claude-fake-validation.passed"
 CKPT3_CLAUDE="$CKPT_DIR/checkpoint3-claude-real-run.started"
+# Claimed once by handoff_operator for the single live Grokbot-to-Claude handoff; never removed by scripts.
+CKPT3_HANDOFF_CLAUDE="$CKPT_DIR/checkpoint3-grokbot-claude-handoff.started"
 
 sha_of() { if [[ -f "$1" ]]; then sha256sum "$1" | cut -d' ' -f1; else echo missing; fi; }
 conf_val() { grep -E "^$1=" "$ETC/worker.conf" 2>/dev/null | cut -d= -f2-; }
@@ -49,6 +51,7 @@ fingerprint() {
   echo "image_fake=$(image_id "$(conf_val IMAGE_FAKE)")"
   echo "image_claude=$(image_id "$(conf_val IMAGE_CLAUDE)")"
   echo "image_claude_fake=$(image_id "$(conf_val IMAGE_CLAUDE_FAKE)")"
+  echo "image_egress_proxy=$(image_id "$(conf_val IMAGE_EGRESS_PROXY)")"
 }
 
 record_checkpoint2() {  # <task_id> <evidence dir> [record file; default: the Codex one]

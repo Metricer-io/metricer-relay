@@ -72,6 +72,46 @@ the container has only the loopback interface. Main-profile readiness still requ
 HTTPS. No credentials or real-worker permissions are added to the integration profile.
 Deployment requires refreshing both fake validations and the public synthetic handoff.
 
-The provider proxy is follow-up work only, not part of this release. It is not implemented.
-A live Grokbot-to-Claude run also remains separate: the OAuth endpoint, integration helper
+A live Grokbot-to-Claude run remains separate: the OAuth endpoint, integration helper
 and credential mounts continue to refuse real workers. Both real-run markers remain in place.
+
+## Provider-only egress for real workers (implemented on the content branch; not deployed)
+
+**Pieces**
+- `src/metricer_relay/workers/egress_proxy.py`: a standard-library CONNECT proxy, one container
+  per family (`relay-egress-codex`, `relay-egress-claude`), image `metricer-relay-worker:egress-proxy`
+  pinned by ID in `worker.conf`, uid 65534, read-only, no capabilities, 128 MB.
+- `relay-worker-run egress up|down|status` (root only, never via sudo) creates the internal
+  networks `relay-egress-net-<family>` and the proxies. The proxies sit on `relay-worker` too, so the
+  host firewall (DNS to the resolvers, 443 to public addresses only) still applies to them.
+- With `EGRESS_MODE=log|enforce`, main-profile workers run on their family's internal network with
+  `HTTPS_PROXY=http://relay-egress-<family>:3128` and nothing else. `run` refuses unless the proxy is
+  running from the pinned image with the right label and the network is internal. The integration
+  profile stays `--network none` whatever the mode.
+- Readiness (`check`, `check claude`) in proxy mode requires: direct HTTPS blocked, the provider
+  reachable through the proxy (200), and `example.com` refused (enforce) or allowed and logged (log).
+
+**What the proxy enforces, in both modes:** CONNECT only, port 443, host names only (no IP
+literals), every resolved address public, and the first bytes in the tunnel must be a TLS
+ClientHello whose SNI equals the CONNECT host. Nothing goes upstream before that check, so
+"CONNECT chatgpt.com, then TLS to another site on the same Cloudflare address" is refused. ECH
+(outer SNI differs) is refused too. In enforce mode the host must also be on
+`EGRESS_ALLOW_<FAMILY>` (exact names; `worker.conf` does not allow `*`). Logs are one JSON line per
+connection: host, decision, byte counts; no payload.
+
+**Residual risks**
+- The HTTP Host inside TLS is invisible. Domain fronting (SNI chatgpt.com, Host elsewhere) depends on
+  the CDN routing on Host; Cloudflare refuses that mismatch.
+- Workers of the same family share one internal network while running. Today one job runs at a time
+  per account, and they share the same login anyway.
+- `login` still uses the direct bridge (device-login hosts are not yet listed).
+- Whether each CLI honours `HTTPS_PROXY` for every connection (Codex WebSockets in particular) is
+  unverified. Log mode plus the direct-HTTPS block will show it: an unproxied connection fails
+  rather than leaking.
+
+**Turning it on (each step needs approval)**
+1. Deploy the release (builds the proxy image, fills its ID, `EGRESS_MODE=off`).
+2. Set `EGRESS_MODE=log`, run `relay-worker-run egress up`, then both readiness checks.
+3. Refresh both fake validations (the config and the proxy image are in the fingerprint).
+4. One approved real run per family; read `docker logs relay-egress-<family>` for the hosts.
+5. Set the allowlists, `EGRESS_MODE=enforce`, `egress up` again, readiness, fake validations.

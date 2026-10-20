@@ -4,6 +4,7 @@
 #   docker build -f deploy/vps/Dockerfile.worker --target fake  -t metricer-relay-worker:fake .
 #   docker build -f deploy/vps/Dockerfile.worker --target claude -t metricer-relay-worker:claude-2.1.303 .
 #   docker build -f deploy/vps/Dockerfile.worker --target claude-fake -t metricer-relay-worker:claude-fake .
+#   docker build -f deploy/vps/Dockerfile.worker --target egress-proxy -t metricer-relay-worker:egress-proxy .
 # Everything is pinned: the base image by digest, Codex and Claude Code by version and SHA-256.
 # The codex and fake stages are unchanged by the Claude stages (same layers, same image ids).
 # TLS: the image's own ca-certificates bundle is used; nothing from the host is mounted.
@@ -66,3 +67,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY src/metricer_relay/workers/fake_claude.py /opt/relay-fake/fake_claude.py
 USER 65534:65534
+
+# --- Provider-only egress proxy (one container per family; see relay-worker-run egress) ------------
+# Standard-library Python only. Holds no credentials and never sees inside TLS.
+FROM ${BASE} AS egress-proxy
+LABEL metricer-relay.worker-image="1"
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY src/metricer_relay/workers/egress_proxy.py /opt/relay-egress/egress_proxy.py
+USER 65534:65534
+ENTRYPOINT ["python3", "-I", "/opt/relay-egress/egress_proxy.py"]
