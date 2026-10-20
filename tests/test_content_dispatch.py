@@ -52,3 +52,17 @@ def test_policy_refuses_unsafe_context_or_expiry(policy_fixture,bad):
     if bad=='unapproved':p['package']['status']='draft'
     path.write_text(json.dumps(p))
     with pytest.raises(ValueError):dispatch.load_policy(path)
+
+def test_mailbox_packets_publish_complete_and_never_overwrite(tmp_path,monkeypatch):
+    destination=tmp_path/'packet.json';raw=b'{"complete":"'+b'x'*64000+b'"}'
+    real_link=os.link;seen=[]
+    def verify_complete(source,target,**kw):
+        assert not destination.exists()
+        assert Path(source).read_bytes()==raw
+        seen.append(True);return real_link(source,target,**kw)
+    monkeypatch.setattr(os,'link',verify_complete)
+    dispatch.write_new(destination,raw)
+    assert destination.read_bytes()==raw and seen==[True]
+    monkeypatch.setattr(os,'link',real_link)
+    with pytest.raises(FileExistsError):dispatch.write_new(destination,b'changed')
+    assert destination.read_bytes()==raw and not list(tmp_path.glob('.packet-*'))
