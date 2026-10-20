@@ -164,4 +164,36 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         except RelayError as e:
             raise ToolError(str(e)) from None
 
+    if cfg.image_policy is not None:
+        def images():
+            from .images.jobs import ImageJobs
+            return ImageJobs(svc(), cfg.image_policy)
+
+        def image_guard(fn, **kw):
+            try:
+                return fn(**kw)
+            except (ValueError, OSError, KeyError):
+                raise ToolError("Image request refused; verify ownership, reviewed manifest and available original assets.") from None
+
+        @mcp.tool
+        def submit_image_request(design_job_id: str, slide_index: int, idempotency_key: str, relay_opt_in: bool) -> dict:
+            """Prepare one draft image from your successful GaryVee design job. No generation yet. Zero-based slide_index."""
+            return image_guard(images().submit, caller=_caller(), design_job_id=design_job_id, slide_index=slide_index,
+                               idempotency_key=idempotency_key, relay_opt_in=relay_opt_in)
+
+        @mcp.tool
+        def start_image_request(image_id: str, manifest_hash: str) -> dict:
+            """Queue the inspected image once. Uses the included subscription only; never retries or publishes."""
+            return image_guard(images().start, image_id=image_id, manifest_hash=manifest_hash, caller=_caller())
+
+        @mcp.tool
+        def get_image_result(image_id: str):
+            """Your draft image and usage, or pending/failed. Never accepts file paths or URLs."""
+            from fastmcp.utilities.types import Image
+            metadata, raw = image_guard(images().result, image_id=image_id, caller=_caller())
+            if raw is None:
+                return metadata
+            import json
+            return [json.dumps(metadata, ensure_ascii=False), Image(data=raw, format="png")]
+
     return mcp

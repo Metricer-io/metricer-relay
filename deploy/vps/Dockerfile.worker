@@ -77,3 +77,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
 COPY src/metricer_relay/workers/egress_proxy.py /opt/relay-egress/egress_proxy.py
 USER 65534:65534
 ENTRYPOINT ["python3", "-I", "/opt/relay-egress/egress_proxy.py"]
+
+# Image lane alone enables the built-in image runtime. Text workers stay tool-free.
+FROM fetch AS fetch-image-runtime
+ARG CODEX_VERSION=0.162.0-alpha.17.2
+ARG CODE_MODE_SHA256=a6c8af2ae10e08f6190c1b3cd7f1673c8a9524e9140ee7389b4900e74961d3d6
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/code-mode.tgz \
+      "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${CODE_MODE_SHA256}  /tmp/code-mode.tgz" | sha256sum -c - \
+ && mkdir /tmp/code-mode && tar -xzf /tmp/code-mode.tgz -C /tmp/code-mode \
+ && install -m 0755 /tmp/code-mode/codex-code-mode-host-x86_64-unknown-linux-musl /usr/local/bin/codex-code-mode-host
+FROM codex AS codex-image
+COPY --from=fetch-image-runtime /usr/local/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host

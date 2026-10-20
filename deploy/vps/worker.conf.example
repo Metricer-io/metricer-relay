@@ -45,3 +45,7 @@ IMAGE_EGRESS_PROXY=metricer-relay-worker:egress-proxy
 IMAGE_EGRESS_PROXY_ID=sha256:<fill after build>
 EGRESS_ALLOW_CODEX=chatgpt.com
 EGRESS_ALLOW_CLAUDE=api.anthropic.com
+
+# Optional built-in image lane, private dispatcher only; requires EGRESS_MODE=enforce.
+IMAGE_CODEX_IMAGE=metricer-relay-worker:codex-image
+IMAGE_CODEX_IMAGE_ID=<set-by-install>

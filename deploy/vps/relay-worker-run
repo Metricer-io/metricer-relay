@@ -42,7 +42,7 @@ if [[ -z "${SUDO_USER:-}" && -n "${RELAY_WORKER_CONF:-}" ]]; then CONF=$RELAY_WO
 die() { echo "relay-worker-run: $*" >&2; exit 2; }
 
 # --- config: KEY=VALUE lines, known keys only, never sourced -------------------------
-KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET IT_SUDO_USER IT_DATA_DIR IT_UID IT_GID EGRESS_MODE IMAGE_EGRESS_PROXY IMAGE_EGRESS_PROXY_ID EGRESS_ALLOW_CODEX EGRESS_ALLOW_CLAUDE"
+KEYS="DOCKER DATA_DIR CRED_DIR CRED_MODE IMAGE_CODEX IMAGE_CODEX_ID IMAGE_FAKE IMAGE_FAKE_ID NETWORK RUN_UID RUN_GID MEMORY CPUS PIDS BLOCKED_TARGETS ALLOWED_TARGET CLAUDE_CRED_DIR IMAGE_CLAUDE IMAGE_CLAUDE_ID IMAGE_CLAUDE_FAKE IMAGE_CLAUDE_FAKE_ID CLAUDE_ALLOWED_TARGET IT_SUDO_USER IT_DATA_DIR IT_UID IT_GID EGRESS_MODE IMAGE_EGRESS_PROXY IMAGE_EGRESS_PROXY_ID EGRESS_ALLOW_CODEX EGRESS_ALLOW_CLAUDE IMAGE_CODEX_IMAGE IMAGE_CODEX_IMAGE_ID"
 for k in $KEYS; do unset "C_$k"; done   # values come from the config file only
 [[ -f "$CONF" ]] || die "missing config $CONF"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -95,6 +95,8 @@ owned_dir() {  # <dir> [uid]
 image_for() {
   case "$1" in
     codex) echo "${C_IMAGE_CODEX} ${C_IMAGE_CODEX_ID}" ;;
+    codex-image) [[ -n "${C_IMAGE_CODEX_IMAGE:-}" && -n "${C_IMAGE_CODEX_IMAGE_ID:-}" ]] || die "image runtime not configured"
+      echo "${C_IMAGE_CODEX_IMAGE} ${C_IMAGE_CODEX_IMAGE_ID}" ;;
     fake)  [[ -n "${C_IMAGE_FAKE:-}" && -n "${C_IMAGE_FAKE_ID:-}" ]] || die "fake image not configured"
            echo "${C_IMAGE_FAKE} ${C_IMAGE_FAKE_ID}" ;;
     claude) [[ -n "${C_IMAGE_CLAUDE:-}" && -n "${C_IMAGE_CLAUDE_ID:-}" ]] || die "claude image not configured"
@@ -106,7 +108,7 @@ image_for() {
 }
 
 family_of() {  # backend -> credential family
-  case "$1" in codex|fake) echo codex ;; claude|claude-fake) echo claude ;; *) die "unknown backend $1" ;; esac
+  case "$1" in codex|codex-image|fake) echo codex ;; claude|claude-fake) echo claude ;; *) die "unknown backend $1" ;; esac
 }
 
 verify_image() {  # the tag must still point at the pinned image id
@@ -167,6 +169,7 @@ run_flags() {  # <task_id> <task_dir> <family>
     return
   fi
   if [[ "${C_EGRESS_MODE}" != off ]]; then   # the family's proxy is the only way out
+    printf '%s\n' --dns 127.0.0.1
     local proxy="http://$(egress_proxy "$3"):3128"
     printf '%s\n' --env "HTTPS_PROXY=$proxy" --env "https_proxy=$proxy" --env NO_PROXY= --env no_proxy=
   fi
@@ -194,12 +197,13 @@ cmd_run() {
   local task=$1 backend=$2 family; shift 3
   valid_task "$task" || die "invalid task id"
   case "$backend" in
-    codex) [[ "$1" == /usr/local/bin/codex ]] || die "codex argv must start with /usr/local/bin/codex" ;;
+    codex|codex-image) [[ "$1" == /usr/local/bin/codex ]] || die "codex argv must start with /usr/local/bin/codex" ;;
     fake)  [[ "$1" == /usr/bin/python3 && "${3:-}" == /opt/relay-fake/fake_codex.py ]] || die "fake argv must run /opt/relay-fake/fake_codex.py" ;;
     claude) [[ "$1" == /usr/local/bin/claude ]] || die "claude argv must start with /usr/local/bin/claude" ;;
     claude-fake) [[ "$1" == /usr/bin/python3 && "${3:-}" == /opt/relay-fake/fake_claude.py ]] || die "claude-fake argv must run /opt/relay-fake/fake_claude.py" ;;
     *) die "unknown backend $backend" ;;
   esac
+  [[ "$backend" != codex-image || "${C_EGRESS_MODE}" == enforce ]] || die "image backend requires enforced provider egress"
   family=$(family_of "$backend")
   if [[ $PROFILE == it && "$backend" != fake && "$backend" != claude-fake ]]; then
     die "the integration profile may run only the fake workers (got $backend)"
@@ -371,7 +375,10 @@ check_codex() {  # <image id>; uses $flags
   local image_id=$1 v s d reach
   if v=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex --version </dev/null 2>&1); then result codex_version true "$v"; else result codex_version false "$v"; fi
   if s=$("$DOCKER" "${flags[@]}" "$image_id" /usr/local/bin/codex login status </dev/null 2>&1) && [[ "$s" == *"Logged in"* || "$s" == *"logged in"* ]] && [[ "$s" != *"Not logged in"* ]]; then
-    result codex_auth true "logged in (dedicated credentials)"; else result codex_auth false "not logged in"; fi
+    # Fixed wording only (never the CLI's text, which can include a masked key). The content
+    # dispatcher requires "ChatGPT" here: no API-key fallback.
+    case "$s" in *ChatGPT*) m="with ChatGPT" ;; *"API key"*|*"api key"*) m="with an API key" ;; *) m="(method not reported)" ;; esac
+    result codex_auth true "logged in $m (dedicated credentials)"; else result codex_auth false "not logged in"; fi
   # Connectivity with TLS verification on: `codex doctor` sends GET /models and a WebSocket
   # handshake only (verified 20 Oct 2026 from the binary's strings); no prompt, no inference.
   # doctor exits non-zero when any unrelated check warns (e.g. no desktop app in a container),

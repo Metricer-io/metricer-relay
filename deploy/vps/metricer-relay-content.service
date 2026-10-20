@@ -1,0 +1,27 @@
+[Unit]
+Description=Metricer Relay private bounded content dispatcher
+After=network-online.target docker.service relay-firewall.service
+Wants=network-online.target
+
+[Service]
+User=relay
+Group=relay
+WorkingDirectory=/srv/metricer-relay
+ExecStart=/opt/metricer-relay/venv/bin/python -m metricer_relay.content_dispatcher serve --config /srv/metricer-relay/relay.content.toml
+Restart=on-failure
+RestartSec=10
+UMask=0077
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=yes
+MemoryMax=768M
+TasksMax=128
+
+[Install]
+WantedBy=multi-user.target

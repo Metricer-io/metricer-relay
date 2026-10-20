@@ -51,6 +51,7 @@ fingerprint() {
   echo "image_fake=$(image_id "$(conf_val IMAGE_FAKE)")"
   echo "image_claude=$(image_id "$(conf_val IMAGE_CLAUDE)")"
   echo "image_claude_fake=$(image_id "$(conf_val IMAGE_CLAUDE_FAKE)")"
+  echo "image_codex_image=$(image_id "$(conf_val IMAGE_CODEX_IMAGE)")"
   echo "image_egress_proxy=$(image_id "$(conf_val IMAGE_EGRESS_PROXY)")"
 }
 

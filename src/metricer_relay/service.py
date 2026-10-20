@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import snapshot as snap_mod
-from . import handoff
+from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .content import ROLE_CONTRACTS
@@ -87,14 +87,23 @@ class TaskService:
             raise RelayError("idempotency_key must be 8-128 characters of letters, digits, '.', '_', ':' or '-'")
         if not context_ids or len(context_ids) > 20 or len(set(context_ids)) != len(context_ids):
             raise RelayError("context_ids must be 1-20 distinct ids")
-        try:
-            reg = load_registry(self.cfg.context_root)
-            for cid in context_ids:
-                reg.get(cid, role_id)
-        except (RegistryError, ContextRejected) as e:
-            raise RelayError(str(e)) from None
         fields = {"role_id": role_id, "worker": worker, "objective": objective,
                   "context_ids": list(context_ids), "output_contract": output_contract, "caller": caller}
+        try:
+            pol = dispatch.match(self.cfg, fields)
+        except (OSError, ValueError) as e:
+            raise RelayError(f"content dispatch policy unavailable: {e}"[:500]) from None
+        if pol is not None:  # reviewed real files live only on the private side; the policy names them
+            problems = dispatch.task_problems(pol, fields)
+            if problems:
+                raise RelayError("; ".join(problems))
+        else:
+            try:
+                reg = load_registry(self.cfg.context_root)
+                for cid in context_ids:
+                    reg.get(cid, role_id)
+            except (RegistryError, ContextRejected) as e:
+                raise RelayError(str(e)) from None
         if handoff.is_handoff(self.cfg, fields):
             try:
                 handoff.validate_task(fields)
@@ -120,6 +129,14 @@ class TaskService:
 
     # --- inspect -----------------------------------------------------------
     def _snapshot(self, task: dict) -> snap_mod.Snapshot:
+        try:
+            pol = dispatch.match(self.cfg, task)
+        except (OSError, ValueError) as e:
+            raise RelayError(f"content dispatch policy unavailable: {e}"[:500]) from None
+        if pol is not None:
+            m = dispatch.manifest(self.cfg, pol, task)
+            return snap_mod.Snapshot(manifest=m, manifest_hash=snap_mod.sha256(snap_mod.canonical(m)), prompt="",
+                                     blocked=m["blocked"], profile=json.dumps({"dispatch_policy_sha256": pol.sha256}))
         if handoff.is_handoff(self.cfg, task):
             profile = handoff.policy(self.cfg)
             s = snap_mod.build_snapshot(self.cfg, task, ["operator-mediated-claude"], profile)
@@ -181,6 +198,7 @@ class TaskService:
                 except (OSError, ValueError, KeyError):
                     raise RelayError("operator approval is missing, expired, consumed or does not match; nothing was launched") from None
             ws = self.workspace(task_id)
+            routed = dispatch.match(self.cfg, task) is not None
             try:
                 job = self.store.claim_job(task_id=task_id, manifest_hash=manifest_hash, caller=caller,
                                            workspace=self._rel(ws), max_active=self.cfg.limits.max_active_jobs)
@@ -195,6 +213,12 @@ class TaskService:
             except OSError:
                 self.store.finish_job(job["id"], "failed", error="could not prepare the task workspace")
                 raise RelayError("could not prepare the task workspace") from None
+            if routed:
+                try:
+                    dispatch.submit_request(self.cfg, task, manifest_hash, job["id"])
+                except (OSError, ValueError) as e:
+                    self.store.finish_job(job["id"], "failed", error="could not hand the request to the dispatcher")
+                    raise RelayError(f"could not hand the request to the dispatcher ({type(e).__name__}); nothing was launched") from None
             cancel = asyncio.Event()
             self._cancel[job["id"]] = cancel
             self._runs[job["id"]] = asyncio.create_task(self._run(job["id"], task, s, ws, cancel))
@@ -203,6 +227,9 @@ class TaskService:
     async def _run(self, job_id: str, task: dict, s: snap_mod.Snapshot, ws: Path, cancel: asyncio.Event) -> None:
         if handoff.is_handoff(self.cfg, task):
             await handoff.receive(self, job_id, task, s, ws, cancel)
+            return
+        if s.profile.startswith('{"dispatch_policy_sha256"'):
+            await dispatch.receive(self, job_id, task, s, ws, cancel)
             return
         lim = self.cfg.limits
         argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"])

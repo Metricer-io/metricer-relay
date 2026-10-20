@@ -137,7 +137,7 @@ def test_install_renders_worker_conf_without_placeholders(tmp_path):
     script = f'''set -euo pipefail
 die() {{ echo "STOPPED: $*" >&2; exit 1; }}
 APP={KIT.parents[1]}; ETC={tmp_path}; CODEX_ID=sha256:{"c" * 64}; FAKE_ID=sha256:{"f" * 64}
-CLAUDE_ID=sha256:{"d" * 64}; CLAUDE_FAKE_ID=sha256:{"e" * 64}; EGRESS_PROXY_ID=sha256:{"b" * 64}
+CLAUDE_ID=sha256:{"d" * 64}; CLAUDE_FAKE_ID=sha256:{"e" * 64}; EGRESS_PROXY_ID=sha256:{"b" * 64}; CODEX_IMAGE_ID=sha256:{"a" * 64}
 {snippet}
 echo rendered-ok'''
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
