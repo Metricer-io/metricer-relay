@@ -135,6 +135,9 @@ class Dispatcher:
             m = svc.inspect_context(sub["task_id"], caller)
             if not m["ready"]:
                 raise ValueError("private manifest blocked: " + "; ".join(m["manifest"]["problems"])[:400])
+            # Metadata-only account check needs the helper's confined workspace too.
+            probe_ws = svc.workspace(sub["task_id"])
+            (probe_ws / "out").mkdir(parents=True, mode=0o700, exist_ok=True)
             from .images.provider import subscription_readiness
             await subscription_readiness(self.cfg.container_helper, self.cfg.container_helper_conf, sub["task_id"], pol.model)
             self._mark("launched", tid, f"{self.now()}\n")  # counts against the allowance from here on
