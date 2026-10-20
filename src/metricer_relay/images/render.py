@@ -222,6 +222,15 @@ def _icon(draw,kind,cx,cy,r,ink):
         draw.line((cx-r*.22,cy+r*.01,cx-r*.05,cy+r*.18,cx+r*.24,cy-r*.16),fill='#FFFFFF',width=int(r*.11),joint='curve')
 
 
+def _centre_feature(canvas, a, b):
+    """True when the lower centre column departs from a smooth blend of its sides (median row)."""
+    g=canvas.convert('L').resize((canvas.width//6,canvas.height//6));px=g.load();A,B=a//6,b//6;devs=[]
+    for y in range(int(g.height*.35),g.height):
+        l=sum(px[x,y] for x in range(A-6,A))/6;r=sum(px[x,y] for x in range(B,B+6))/6
+        devs.append(max(abs(px[x,y]-(l+(r-l)*(x-A)/(B-A))) for x in range(A,B)))
+    return sorted(devs)[len(devs)//2]>30
+
+
 def compose_steps(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
     """P3-style labelled three-step draft: exact copy, exact structured diagram labels, original Met.
 
@@ -246,19 +255,22 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
         if source.format not in ('PNG','JPEG','WEBP') or source.width*source.height>9_000_000:
             raise CompositionError('unsupported generated image')
         canvas=ImageOps.fit(source.convert('RGB'),(W,H),method=Image.Resampling.LANCZOS)
-    # The labelled cards replace the generated centre column: refill it with mirrored
-    # generated waves from either side, cross-faded, then a graded wash keeps copy quiet.
+    # When the generated scene has its own centre feature (which the cards would half cover),
+    # refill that column with mirrored waves from either side. A waves-only background is left
+    # untouched, since mirroring it only adds seams. A graded wash then keeps the copy quiet.
     a,b,fade=300,W-300,60;span=(b-a)//2+fade
-    left=canvas.crop((a-span,0,a,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    right=canvas.crop((b,0,b+span,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    lfill,rfill=Image.new('RGB',(b-a,H)),Image.new('RGB',(b-a,H))
-    lfill.paste(left,(0,0));rfill.paste(right,(b-a-span,0))
-    mask=Image.new('L',(b-a,H),255);mask.paste(0,(0,0,b-a-span,H))
-    mask.paste(Image.linear_gradient('L').rotate(90,expand=True).transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((2*fade,H)),(b-a-span,0))
-    canvas.paste(Image.composite(rfill,lfill,mask),(a,0))
-    band=(a-40,0,b+40,H);soft=canvas.crop(band).filter(ImageFilter.GaussianBlur(16))
-    feather=Image.new('L',(b-a+80,H),255);feather.paste(0,(0,0,40,H));feather.paste(0,(b-a+40,0,b-a+80,H))
-    canvas.paste(soft,band[:2],feather.filter(ImageFilter.GaussianBlur(14)))
+    bridged=_centre_feature(canvas,a,b)
+    if bridged:
+        left=canvas.crop((a-span,0,a,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        right=canvas.crop((b,0,b+span,H)).transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        lfill,rfill=Image.new('RGB',(b-a,H)),Image.new('RGB',(b-a,H))
+        lfill.paste(left,(0,0));rfill.paste(right,(b-a-span,0))
+        mask=Image.new('L',(b-a,H),255);mask.paste(0,(0,0,b-a-span,H))
+        mask.paste(Image.linear_gradient('L').rotate(90,expand=True).transpose(Image.Transpose.FLIP_LEFT_RIGHT).resize((2*fade,H)),(b-a-span,0))
+        canvas.paste(Image.composite(rfill,lfill,mask),(a,0))
+        band=(a-40,0,b+40,H);soft=canvas.crop(band).filter(ImageFilter.GaussianBlur(16))
+        feather=Image.new('L',(b-a+80,H),255);feather.paste(0,(0,0,40,H));feather.paste(0,(b-a+40,0,b-a+80,H))
+        canvas.paste(soft,band[:2],feather.filter(ImageFilter.GaussianBlur(14)))
     wash=Image.linear_gradient('L').resize((W,H)).point(lambda v:255 if v<121 else max(0,int(255-(v-121)*3.6)))
     canvas=Image.composite(Image.new('RGB',(W,H),'#FAFAFB'),canvas,wash).convert('RGBA')
     typography=Type(assets)
@@ -345,7 +357,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
               'font_sha256':{a:assets.entries[a]['sha256'] for a in sorted(typography.coverage)},
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
-              'mascot_alpha':'opaque' if opaque else 'transparent',
+              'mascot_alpha':'opaque' if opaque else 'transparent','background_centre_bridged':bridged,
               'review_warnings':['original Met has an opaque background; composited unaltered, a transparent original is needed'] if opaque else [],
               'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}
     destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
