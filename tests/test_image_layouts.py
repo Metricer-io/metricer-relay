@@ -1,0 +1,253 @@
+"""Focused labelled-step layout checks: contract, frozen manifest, renderer and dispatcher.
+
+No model or provider requests. Rendering checks need the private original fonts/mascot
+(METRICER_TEST_ASSET_REGISTRY) and skip without them; they are never repository fixtures.
+"""
+import asyncio
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from metricer_relay.content import DesignSlide, GaryDesign, schema
+from metricer_relay.images import jobs, render
+from metricer_relay.images.render import Assets, CompositionError
+
+LEGACY = {'heading': 'Exact heading', 'description': 'Selected description', 'cta': 'Review draft',
+          'visual_direction': 'A clear customer journey', 'required_asset_ids': ['asset.mascot.met']}
+DIAGRAM = {'label': 'Synthetic pill', 'steps': ['First step', 'Second step label', 'Third step']}
+STEPS = {**LEGACY, 'layout': 'p3-labelled-steps', 'diagram': DIAGRAM}
+STEP_ASSETS = list(render.LAYOUT_ASSETS['p3-labelled-steps'])
+
+
+def private_assets():
+    registry = os.environ.get('METRICER_TEST_ASSET_REGISTRY')
+    if not registry:
+        pytest.skip('private original font/mascot assets are not a repository fixture')
+    pytest.importorskip('PIL.Image')
+    return Path(registry)
+
+
+def png(colour='#FAFAFB', size=(1122, 1402)):
+    from PIL import Image
+    out = io.BytesIO(); Image.new('RGB', size, colour).save(out, format='PNG'); return out.getvalue()
+
+
+# Contract
+
+def test_existing_briefs_without_layout_fields_still_validate():
+    slide = DesignSlide.model_validate(LEGACY)
+    assert slide.layout == 'p3-header' and slide.diagram is None
+
+
+def test_labelled_layout_requires_complete_structured_diagram():
+    assert DesignSlide.model_validate(STEPS).diagram.steps == DIAGRAM['steps']
+    bad = [{**LEGACY, 'layout': 'p3-labelled-steps'},
+           {**LEGACY, 'layout': 'p3-header', 'diagram': DIAGRAM},
+           {**STEPS, 'diagram': {**DIAGRAM, 'steps': DIAGRAM['steps'][:2]}},
+           {**STEPS, 'diagram': {**DIAGRAM, 'label': ''}},
+           {**STEPS, 'diagram': {**DIAGRAM, 'steps': ['A', '', 'C']}},
+           {**STEPS, 'diagram': {**DIAGRAM, 'extra': 'x'}},
+           {**STEPS, 'layout': 'freeform'}]
+    for value in bad:
+        with pytest.raises(ValidationError):
+            DesignSlide.model_validate(value)
+
+
+def test_structured_output_schema_lists_every_field_without_defaults():
+    defs = schema('gary_design_brief_v1')['$defs']
+    for name in ('DesignSlide', 'DesignDiagram'):
+        assert defs[name]['required'] == list(defs[name]['properties'])
+        assert not any('default' in p for p in defs[name]['properties'].values())
+
+
+# Frozen manifest
+
+@pytest.fixture
+def queue(tmp_path, monkeypatch):
+    from metricer_relay import dispatch
+    uid = os.geteuid()
+    monkeypatch.setattr(jobs, 'POLICY_OWNER_UID', uid)
+    monkeypatch.setattr(dispatch, '_trusted_dirs', lambda *a: None)
+    for k in ('queue', 'results', 'state'):
+        (tmp_path / k).mkdir(mode=0o700)
+    policy = {'version': 1, 'caller': 'oauth:synthetic-client', 'expires_at': 4102444800, 'model': 'gpt-6.1-sol',
+              'max_runs_total': 2, 'max_runs_per_day': 1, 'endpoint_uid': uid, 'dispatcher_uid': uid + 1,
+              'asset_registry': str(tmp_path / 'assets.json'), 'asset_registry_sha256': 'a' * 64, 'asset_ids': STEP_ASSETS,
+              'queue_dir': str(tmp_path / 'queue'), 'result_dir': str(tmp_path / 'results'), 'state_dir': str(tmp_path / 'state'),
+              'provider_sha256': 'b' * 64, 'renderer_sha256': 'c' * 64}
+    pp = tmp_path / 'policy.json'; pp.write_text(json.dumps(policy)); pp.chmod(0o600)
+    q = jobs.ImageJobs(SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path)), pp)
+    slides = []
+    monkeypatch.setattr(q, 'source_draft', lambda job, caller: (SimpleNamespace(status='draft', slides=slides), 'd' * 64))
+    return q, pp, policy, slides
+
+
+def submit(q, key='image-request-001'):
+    return q.submit(caller='oauth:synthetic-client', design_job_id='job_synthetic', slide_index=0,
+                    idempotency_key=key, relay_opt_in=True)
+
+
+def test_manifest_freezes_every_rendered_word(queue):
+    q, _, _, slides = queue
+    slides.append(DesignSlide.model_validate(STEPS))
+    first = submit(q)
+    assert first['selected_text'] == {**{k: LEGACY[k] for k in ('heading', 'description', 'cta')},
+                                      'workflow_label': DIAGRAM['label'], 'steps': DIAGRAM['steps']}
+    slides[0] = DesignSlide.model_validate({**STEPS, 'diagram': {**DIAGRAM, 'steps': ['First step', 'Changed', 'Third step']}})
+    second = submit(q, 'image-request-002')
+    assert second['manifest_hash'] != first['manifest_hash'] and second['selected_text']['steps'][1] == 'Changed'
+    with pytest.raises(ValueError, match='different request'):
+        submit(q)
+
+
+def test_existing_brief_request_shape_and_text_are_unchanged(queue):
+    q, _, _, slides = queue
+    slides.append(DesignSlide.model_validate(LEGACY))
+    r = submit(q); row = q.owned(r['image_id'], 'oauth:synthetic-client')
+    assert set(json.loads(row['body'])['slide']) == render.LAYOUT_FIELDS
+    assert r['selected_text'] == {k: LEGACY[k] for k in ('heading', 'description', 'cta')}
+
+
+def test_labelled_layout_blocks_when_its_fonts_are_unavailable(queue):
+    q, pp, policy, slides = queue
+    slides.append(DesignSlide.model_validate(STEPS))
+    policy['asset_ids'] = [a for a in STEP_ASSETS if a != 'asset.font.sinar-semibold']; pp.write_text(json.dumps(policy))
+    with pytest.raises(ValueError, match='asset.font.sinar-semibold'):
+        submit(q)
+
+
+# Renderer
+
+def test_layout_choice_is_explicit():
+    assert render.layout_of(dict(LEGACY)) == 'p3-header'
+    for slide in ({**STEPS, 'layout': 'freeform'}, {**STEPS, 'diagram': None}, {**LEGACY, 'layout': 'p3-header'}):
+        with pytest.raises(CompositionError):
+            render.layout_of(slide)
+
+
+def test_labelled_render_exact_text_fonts_dimensions_and_new_candidate(tmp_path):
+    from PIL import Image
+    assets = Assets.load(private_assets())
+    slide = {**STEPS, 'diagram': {**DIAGRAM, 'steps': ['First step', 'Pay ₹ step', 'Third step']}}
+    meta = render.render(png(), slide, assets, tmp_path / 'candidate.png')
+    assert meta['selected_text'] == render.rendered_text(slide) and meta['fallback_glyphs'] == ['₹']
+    for aid in ('asset.font.sinar-bold', 'asset.font.sinar-regular', 'asset.font.sinar-semibold',
+                'asset.font.sinar-medium', 'asset.font.inter-variable'):
+        assert meta['font_sha256'][aid] == assets.entries[aid]['sha256']
+    assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
+    assert meta['sha256'] == hashlib.sha256((tmp_path / 'candidate.png').read_bytes()).hexdigest()
+    with Image.open(tmp_path / 'candidate.png') as image:
+        assert image.size == (1080, 1350) and image.format == 'PNG'
+    with pytest.raises(CompositionError, match='overwrite'):
+        render.render(png(), slide, assets, tmp_path / 'candidate.png')
+
+
+def test_labelled_render_refuses_to_clip_instead_of_rewriting(tmp_path):
+    assets = Assets.load(private_assets())
+    too_long = [{**STEPS, 'diagram': {**DIAGRAM, 'steps': ['First', 'Unbreakablesteplabelword', 'Third']}},
+                {**STEPS, 'heading': ' '.join(['Heading'] * 40)},
+                {**STEPS, 'cta': 'A call to action far too long for one medium button'}]
+    for i, slide in enumerate(too_long):
+        with pytest.raises(CompositionError):
+            render.render(png(), slide, assets, tmp_path / f'refused-{i}.png')
+        assert not (tmp_path / f'refused-{i}.png').exists()
+
+
+def test_missing_or_changed_layout_font_fails_before_drawing(tmp_path):
+    registry = private_assets()
+    entries = json.loads(registry.read_text())['assets']
+    copy = Assets(registry.parent.resolve(), {k: v for k, v in entries.items() if k != 'asset.font.sinar-medium'})
+    with pytest.raises(CompositionError, match='asset.font.sinar-medium'):
+        render.render(png(), dict(STEPS), copy, tmp_path / 'missing.png')
+    changed = Assets(registry.parent.resolve(), {**entries, 'asset.font.sinar-medium': {**entries['asset.font.sinar-medium'], 'sha256': '0' * 64}})
+    with pytest.raises(CompositionError, match='checksum'):
+        render.render(png(), dict(STEPS), changed, tmp_path / 'changed.png')
+    assert not list(tmp_path.glob('*.png'))
+
+
+# Dispatcher (no provider: the image turn is replaced by a fixed synthetic background)
+
+def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monkeypatch):
+    registry = private_assets()
+    from metricer_relay import dispatch
+    from metricer_relay.images import dispatcher as module
+    uid = os.geteuid()
+    monkeypatch.setattr(jobs, 'POLICY_OWNER_UID', uid)
+    monkeypatch.setattr(dispatch, '_trusted_dirs', lambda *a: None)
+    monkeypatch.setattr(dispatch, '_owned_file', lambda path, owner, size: Path(path).read_bytes())
+    monkeypatch.setattr(module.os, 'geteuid', lambda: uid + 1)
+    monkeypatch.setattr(module.provider, 'require_provider_egress', lambda conf: None)
+    prompts = []
+
+    async def synthetic_turn(helper, conf, iid, model, prompt, refs, timeout):
+        prompts.append(prompt)
+        return png('#F1EEFF'), {'usage': {'synthetic': True}}
+    monkeypatch.setattr(module.provider, 'run_image_turn', synthetic_turn)
+    for k in ('queue', 'results', 'state', 'data/tasks'):
+        (tmp_path / k).mkdir(parents=True, mode=0o700)
+    entries = json.loads(registry.read_text())['assets']
+    policy = {'version': 1, 'caller': 'oauth:synthetic-client', 'expires_at': 4102444800, 'model': 'gpt-6.1-sol',
+              'max_runs_total': 1, 'max_runs_per_day': 1, 'endpoint_uid': uid, 'dispatcher_uid': uid + 1,
+              'asset_registry': str(registry), 'asset_registry_sha256': hashlib.sha256(registry.read_bytes()).hexdigest(),
+              'asset_ids': sorted(entries), 'queue_dir': str(tmp_path / 'queue'), 'result_dir': str(tmp_path / 'results'),
+              'state_dir': str(tmp_path / 'state'),
+              'provider_sha256': hashlib.sha256(Path(module.provider.__file__).read_bytes()).hexdigest(),
+              'renderer_sha256': hashlib.sha256(Path(render.__file__).read_bytes()).hexdigest()}
+    pp = tmp_path / 'policy.json'; pp.write_text(json.dumps(policy)); pp.chmod(0o600)
+    q = jobs.ImageJobs(SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path)), pp)
+    design = GaryDesign.model_validate({'status': 'draft', 'objective': 'Synthetic', 'approved_source_references': ['synthetic'],
+                                        'missing_inputs': [], 'review_notice': 'DRAFT for Jame review. Not approved for publishing.',
+                                        'width': 1080, 'height': 1350, 'slides': [{**STEPS, 'required_asset_ids': STEP_ASSETS}],
+                                        'composition_notes': 'Synthetic', 'missing_asset_ids': []})
+    monkeypatch.setattr(q, 'source_draft', lambda job, caller: (design, 'd' * 64))
+    r = submit(q); q.start(image_id=r['image_id'], manifest_hash=r['manifest_hash'], caller=policy['caller'])
+    d = module.ImageDispatcher(SimpleNamespace(data_dir=tmp_path / 'data', container_helper=None, container_helper_conf=None), pp)
+    result = asyncio.run(d.handle(r['image_id']))
+    assert result['state'] == 'succeeded', (tmp_path / 'results' / r['image_id'] / 'operator-error.txt').read_text()
+    assert result['selected_text'] == r['selected_text'] and len(prompts) == 1 and 'labelled step cards' in prompts[0]
+    assert (tmp_path / 'data/tasks' / r['image_id'] / 'out/layout-preflight.png').exists()
+    monkeypatch.setattr(jobs, 'read_packet', lambda root, iid, name, owner: json.loads((root / iid / name).read_text()))
+    status, raw = q.result(image_id=r['image_id'], caller=policy['caller'])
+    assert status['selected_text']['steps'] == DIAGRAM['steps'] and raw.startswith(b'\x89PNG')
+
+
+def synthetic_mascot_assets(tmp_path, mascot):
+    """Private fonts plus a synthetic mascot, so mascot pixels can be checked exactly."""
+    registry = private_assets()
+    entries = json.loads(registry.read_text())['assets']
+    root = tmp_path / 'assets'; root.mkdir(parents=True)
+    out = {}
+    for aid in render.LAYOUT_ASSETS['p3-labelled-steps']:
+        if aid == 'asset.mascot.met':
+            raw = io.BytesIO(); mascot.save(raw, format='PNG'); raw = raw.getvalue()
+        else:
+            raw = (registry.parent / entries[aid]['path']).read_bytes()
+        (root / aid).write_bytes(raw)
+        out[aid] = {'path': aid, 'sha256': hashlib.sha256(raw).hexdigest()}
+    return Assets(root.resolve(), out)
+
+
+def test_met_is_alpha_composited_unaltered_and_opaque_ground_is_reported(tmp_path):
+    from PIL import Image
+    met = Image.new('RGBA', (300, 300), (0, 0, 0, 0))
+    met.paste((99, 91, 255, 255), (60, 60, 240, 240))
+    met.putpixel((150, 150), (12, 200, 40, 255))
+    transparent = synthetic_mascot_assets(tmp_path / 't', met)
+    meta = render.render(png(), dict(STEPS), transparent, tmp_path / 'transparent.png')
+    assert meta['mascot_alpha'] == 'transparent' and meta['review_warnings'] == []
+    with Image.open(tmp_path / 'transparent.png') as image:
+        # 300 -> 150 px at x=862, y=40: the transparent ground leaves the background
+        # untouched and the opaque artwork keeps its exact colour.
+        assert image.getpixel((862 + 5, 45)) == (250, 250, 251)
+        assert image.getpixel((862 + 50, 40 + 50)) == (99, 91, 255)
+    opaque = synthetic_mascot_assets(tmp_path / 'o', Image.new('RGB', (300, 300), (254, 254, 254)))
+    meta = render.render(png(), dict(STEPS), opaque, tmp_path / 'opaque.png')
+    assert meta['mascot_alpha'] == 'opaque' and 'opaque background' in meta['review_warnings'][0]
+    with Image.open(tmp_path / 'opaque.png') as image:
+        assert image.getpixel((862 + 5, 45)) == (254, 254, 254)
