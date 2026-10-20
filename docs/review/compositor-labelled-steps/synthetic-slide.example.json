@@ -1,0 +1,19 @@
+{
+  "heading": "Synthetic heading for layout review",
+  "description": "Synthetic supporting line used only to check wrapping, spacing and fit.",
+  "cta": "Synthetic action",
+  "visual_direction": "Synthetic direction: three labelled step cards under a short pill.",
+  "required_asset_ids": [
+    "asset.mascot.met",
+    "asset.font.sinar-bold",
+    "asset.font.sinar-regular",
+    "asset.font.sinar-semibold",
+    "asset.font.sinar-medium",
+    "asset.font.inter-variable"
+  ],
+  "layout": "p3-labelled-steps",
+  "diagram": {
+    "label": "Synthetic pill",
+    "steps": ["First step", "Second step label", "Third step"]
+  }
+}
