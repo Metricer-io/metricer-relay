@@ -115,6 +115,9 @@ def build_snapshot(cfg: RelayConfig, task: dict, argv_preview: list[str], profil
         reg = None
         problems.append(str(e))
 
+    if task["role_id"] != "russell" and backend(cfg, task["worker"]) != "fake":
+        problems.append("real content workers are disabled until provider-only egress is implemented and validated")
+
     if reg is not None:
         for cid in task["context_ids"]:
             try:
@@ -135,8 +138,10 @@ def build_snapshot(cfg: RelayConfig, task: dict, argv_preview: list[str], profil
         if not any(c.is_instruction for c in contexts):
             problems.append("no approved Russell instruction or skill was selected" if task["role_id"] == "russell" else "no approved role instruction or skill was selected")
         if reg.synthetic:
-            if not any(c.entry.type == "business_fact" for c in contexts):
-                missing.append("approved product/audience business facts (none selected)")
+            fact_type = "personal_fact" if task["role_id"] == "jame-preneur" else "business_fact"
+            if not any(c.entry.type == fact_type for c in contexts):
+                missing.append("approved product/audience business facts (none selected)" if task["role_id"] == "russell"
+                               else f"selected {fact_type} (none selected)")
         else:
             # A real run sends every selected file to the provider, so every one must be approved:
             # citing rules alone do not stop unreviewed text from leaving the Mac.
@@ -145,8 +150,10 @@ def build_snapshot(cfg: RelayConfig, task: dict, argv_preview: list[str], profil
             for c in contexts:
                 if c.entry.approval != "approved" or c.entry.type == "draft":
                     problems.append(f"context {c.entry.id!r} is {c.entry.approval} ({c.entry.type}); a real run needs approved context")
-            if not any(c.entry.type == "business_fact" and c.entry.approval == "approved" for c in contexts):
-                problems.append("no approved business fact was selected; a real strategy run needs approved facts")
+            fact_type = "personal_fact" if task["role_id"] == "jame-preneur" else "business_fact"
+            if not any(c.entry.type == fact_type and c.entry.approval == "approved" for c in contexts):
+                problems.append("no approved business fact was selected; a real strategy run needs approved facts" if task["role_id"] == "russell"
+                                else f"no approved {fact_type} was selected for this content role")
 
     context_chars = sum(len(c.text) for c in contexts)
     if context_chars > lim.max_context_chars:

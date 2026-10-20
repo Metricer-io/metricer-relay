@@ -16,7 +16,8 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.mark.parametrize('role', ROLE_CONTRACTS)
 async def test_offline_content_roundtrip(make_svc, role):
     svc = make_svc(context_root=ROOT/'contexts/content-synthetic')
-    ids = [f'{role}.instruction.synthetic', f'{role}.business_fact.synthetic']
+    fact_type = 'personal_fact' if role == 'jame-preneur' else 'business_fact'
+    ids = [f'{role}.instruction.synthetic', f'{role}.{fact_type}.synthetic']
     args = dict(relay_opt_in=True, role_id=role, worker='codex', objective='Synthetic text test only', context_ids=ids,
                 output_contract=ROLE_CONTRACTS[role], idempotency_key=f'content-{role}-01', caller='test')
     with pytest.raises(RelayError, match='output_contract'):
@@ -81,12 +82,103 @@ def test_missing_inputs_can_block_without_inventing_copy(role):
     if role == 'jp':
         for name in ('hooks','sublines','ctas','visual_ideas','slide_outline','captions','hashtag_sets'):
             obj[name] = []
+        obj['recommended_first_test'] = {'hook_id':'', 'rationale':''}
     elif role == 'garyvee':
         obj['slides'] = []
     else:
         for name in ('image_lines','captions','facts_used'): obj[name] = []
-        obj['story_id'] = ''; obj['photo_asset_id'] = ''
+        obj['story_id'] = ''; obj['photo_asset_id'] = ''; obj['signature_asset_id'] = ''
     validate_output(json.dumps(obj).encode(), ['facts'], 100_000, ROLE_CONTRACTS[role])
     obj['missing_inputs'] = []
     with pytest.raises(ContractViolation):
         validate_output(json.dumps(obj).encode(), ['facts'], 100_000, ROLE_CONTRACTS[role])
+
+
+def test_hook_test_fields_and_selected_claim_sources():
+    data = fake_draft('jp', ['facts'])
+    for change in ('missing-angle', 'unknown-claim-source', 'bad-first-test'):
+        bad = copy.deepcopy(data)
+        if change == 'missing-angle': del bad['hooks'][0]['angle_name']
+        if change == 'unknown-claim-source': bad['hooks'][0]['claim_source'] = 'unselected-source'
+        if change == 'bad-first-test': bad['recommended_first_test']['hook_id'] = 'H9'
+        with pytest.raises(ContractViolation):
+            validate_output(json.dumps(bad).encode(), ['facts'], 100_000, 'jp_copy_v1')
+
+
+def test_story_fixed_hashtags_one_line_and_layout():
+    data = fake_draft('jame-preneur', ['facts'])
+    for change in ('tags', 'two-lines', 'signature', 'aspect'):
+        bad = copy.deepcopy(data)
+        if change == 'tags': bad['captions'][0]['text'] = bad['captions'][0]['text'].replace('#SI ', '')
+        if change == 'two-lines': bad['image_lines'].append('An unwanted second line')
+        if change == 'signature': bad['signature_placement'] = 'top-left'
+        if change == 'aspect': bad['aspect_ratio'] = '1:1'
+        with pytest.raises(ContractViolation):
+            validate_output(json.dumps(bad).encode(), ['facts'], 100_000, 'jame_story_v1')
+
+
+def stage_module():
+    spec = importlib.util.spec_from_file_location('private_stage', ROOT/'scripts/stage_content_context.py')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    return module
+
+
+def test_staging_refuses_git_symlink_aliases_and_absolute_provenance(tmp_path):
+    module = stage_module()
+    repo = tmp_path/'repo'; repo.mkdir(); (repo/'.git').mkdir()
+    (repo/'.gitignore').write_text('contexts/content-private*/\n')
+    alias = tmp_path/'alias'; alias.symlink_to(repo, target_is_directory=True)
+    for path in (repo/'unignored-package', repo/'contexts/content-private-one', alias/'package'):
+        with pytest.raises(ValueError, match='outside Git'):
+            module.stage({'role':'jp','files':[]}, path)
+        assert not path.exists()
+    role = tmp_path/'role.md'; role.write_text('Synthetic role')
+    facts = tmp_path/'facts.md'; facts.write_text('Synthetic private facts')
+    selection = {'role':'jp','version':'1','files':[
+        {'id':'role','type':'instruction','path':str(role),'source':'Hub/role'},
+        {'id':'facts','type':'business_fact','path':str(facts),'source':'/workspace/private/facts.md'}]}
+    with pytest.raises(ValueError, match='logical Hub/skill'):
+        module.stage(selection, tmp_path/'outside')
+    assert not (tmp_path/'outside').exists()
+
+
+def test_personal_facts_cannot_be_staged_or_registered_for_company_roles(tmp_path):
+    from metricer_relay.registry import RegistryError, load_registry
+    module = stage_module()
+    role_file = tmp_path/'role.md'; role_file.write_text('Synthetic role')
+    fact_file = tmp_path/'fact.md'; fact_file.write_text('Synthetic fact, no actual story')
+    selection = {'role':'jame-preneur','version':'1','files':[
+        {'id':'role','type':'instruction','path':str(role_file),'source':'role-v1'},
+        {'id':'private.facts','type':'personal_fact','path':str(fact_file),'source':'private-story-facts-v1'}]}
+    for role in ('jp', 'garyvee'):
+        with pytest.raises(ValueError, match='cannot be staged'):
+            module.stage({**selection, 'role':role}, tmp_path/role)
+    target = tmp_path/'private-story'
+    result = module.stage(selection, target)
+    assert not result['runnable']
+    reg = target/'registry.toml'
+    # Even hand-editing the registry to allow another role is rejected at load.
+    reg.write_text(reg.read_text().replace('roles = ["jame-preneur"]', 'roles = ["jame-preneur", "jp"]'))
+    with pytest.raises(RegistryError, match='personal_fact is restricted'):
+        load_registry(target)
+
+
+@pytest.mark.parametrize('role', ROLE_CONTRACTS)
+async def test_real_content_run_is_blocked_without_provider_egress(make_svc, role, monkeypatch):
+    from dataclasses import replace
+    svc = make_svc(context_root=ROOT/'contexts/content-synthetic')
+    fact = 'personal_fact' if role == 'jame-preneur' else 'business_fact'
+    tid = svc.submit_task(relay_opt_in=True, role_id=role, worker='codex', objective='Synthetic test only',
+          context_ids=[f'{role}.instruction.synthetic', f'{role}.{fact}.synthetic'],
+          output_contract=ROLE_CONTRACTS[role], idempotency_key=f'egress-{role}-01', caller='test')['task_id']
+    # Reopen/config-change scenario: even a task created in fake mode cannot later
+    # be started on a real backend. No process or provider call is made here.
+    svc.cfg = replace(svc.cfg, worker='codex', codex_bin=Path('/usr/bin/false'), codex_home=svc.cfg.data_dir/'dedicated-home')
+    monkeypatch.setattr('metricer_relay.service.sandboxed_command', lambda *a: (['fixed-preview'], {}, 'synthetic-profile'))
+    inspected = svc.inspect_context(tid, 'test')
+    assert not inspected['ready']
+    assert inspected['manifest']['prompt_sha256'] is None
+    assert 'provider-only egress' in ' '.join(inspected['manifest']['problems'])
+    with pytest.raises(RelayError, match='manifest is blocked'):
+        await svc.start_job(tid, inspected['manifest_hash'], 'test')
+    assert svc.store.get_job_for_task(tid) is None

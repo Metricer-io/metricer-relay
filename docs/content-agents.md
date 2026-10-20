@@ -11,8 +11,9 @@ a separately reviewed deployment. No real model or image run is part of this wor
 | GaryVee | garyvee | gary_design_brief_v1 | Design brief from user-selected text; no images |
 | Jame Preneur | jame-preneur | jame_story_v1 | True-incident story and three platform captions |
 
-These new roles accept only worker=codex. The existing Codex config selects either
-fake or the dedicated real CLI. Claude remains Russell-only; its reviewed one-shot
+These new roles accept only worker=codex. They currently run only with the fake Codex backend. Real runs for these three
+roles are hard-blocked at inspection/start until provider-only egress is built
+and validated; a backend config change cannot bypass the block. Claude remains Russell-only; its reviewed one-shot
 handoff is unchanged. The public integration configuration still has fake workers
 only. This does not authorize an autonomous public real-Codex route.
 
@@ -28,7 +29,8 @@ Use a local non-HTTP fake config with context_root pointing to
 Do not repoint the live integration config at these fixtures yet.
 
 For each role, select exactly `<role>.instruction.synthetic` and
-`<role>.business_fact.synthetic`. Submit an explicitly opted-in synthetic task
+`<role>.business_fact.synthetic` for JP/GaryVee, or
+`jame-preneur.personal_fact.synthetic` for Jame. Submit an explicitly opted-in synthetic task
 using the role/contract above. Inspect, confirm fake backend and synthetic labels,
 start using that exact manifest hash, then get_status/get_result. Fake usage
 counts are synthetic. Focused tests exercise this actual isolated process flow.
@@ -45,19 +47,29 @@ this change. Do not treat a truncated preview as publication-ready copy.
    task brief and relevant recent corrections with owners, versions and approvals.
    Obtain the missing Business & Product section 6a instead of trusting the older
    project mirror. Story facts and photos stay private; no blanket Hub sync.
-2. Reconcile the proposed skills under marketing/content-agents in the private
-   Metricer-io/metricer-ai-skills repo with the live saved skills. Pin the reviewed
-   commit; explicitly include required references. The restricted worker does not
+2. Preserve JP's three live saved skills and add the social adapter only after
+   review. GaryVee's design-brief and Jame's story skills are proposed new installs,
+   not replacements; GaryVee's live calendar skill remains separate. Pin reviewed
+   skill versions and explicitly include required references. The restricted worker does not
    follow SKILL.md links or auto-load plugins, CLAUDE.md or a reference directory.
 3. Write a private selection JSON with role, version, and an explicit files list.
    Each item has id, type, absolute local path, source, and optional source version.
-   Permitted types: instruction, skill, business_fact and reference. Current registry
-   calls factual source text business_fact, including confirmed story facts.
+   Permitted types: instruction, skill, business_fact, personal_fact and reference.
+   Jame's confirmed incident/profile facts use personal_fact and can be scoped only
+   to jame-preneur. Registry loading rejects personal_fact assigned to JP/GaryVee.
+   Jame packages require personal_fact; company roles require business_fact.
+   These types enforce declared scope, not automatic detection of private text;
+   review every selected instruction/reference too. Never mislabel story text as
+   business_fact or place profile URLs in exports.
 4. Run `python scripts/stage_content_context.py --selection <private.json> --out
    <new-private-folder>` using the Relay environment. It copies only those files,
    hashes bytes, enforces file/count/16,000-character limits, and emits a draft
    registry with every entry unreviewed. It never truncates, approves or calls a model.
-5. Keep the result outside Git or under an explicitly ignored private context path.
+5. Both selection JSON and package belong outside Git. The staging utility now
+   refuses destinations inside any existing Git worktree (even ignored paths),
+   resolves symlink aliases, and rejects absolute paths in provenance labels.
+   Copied file paths are package-relative; input source filesystem paths are not
+   recorded. Use a logical Hub/skill label plus version instead.
    A draft cannot be submitted with unreviewed instructions. Review source evidence,
    stale conflicts, prompt and exact checksums before approving selected entries and
    the package through the existing operator process. This utility does not do that.
@@ -80,8 +92,10 @@ Selection example (not an actual fact package):
 
 The first social format preserves the latest P1/P2 correction; it is not JP's
 universal funnel-copy contract. GaryVee dimensions are fixed to the current social
-format; a new format gets a new contract/version. Campaign overrides such as no
-interior CTAs, no slide numbers and mascot space stay versioned task/template data.
+format; a new format gets a new contract/version. Tim could not verify the earlier
+no-slide-number/no-interior-CTA example; it is not an approved default. Obtain the
+actual approved C-02 brief before applying it. Use current Hub P3 v4 layout,
+marketing typography, colours and logo rules; exact template IDs are still pending.
 Schemas check shape, citations and simple format constraints, not factual truth,
 asset existence or verbatim equivalence to input copy. Human review still checks
 those meanings. A blocked response uses empty content arrays and lists missing
@@ -92,3 +106,33 @@ in the dedicated VPS account. This change deliberately returns a brief only. It
 neither proves CLI image availability nor adds an API key/fallback. Original fonts,
 logos, photo/signature access and image artifact handling remain to be implemented.
 Existing approved GHL upload/scheduling operations are untouched.
+
+## Tim review incorporated (20 Oct)
+
+JP's social contract now retains per-hook angle, control/adjacent/new type,
+selected claim source, risk note, number classification and a first-test
+recommendation, alongside two three-line captions. The live skills keep their
+broader ads/funnel/email/WhatsApp/VSL scope. Ogilvy handles editorial review, Mark
+test strategy/alignment and Jame external approval. The 16 Oct content-log format
+is a scoped adapter addition, not a claim that the live skill files already changed.
+
+Jame's contract requires exactly one image line when draft, the fixed hashtag
+line in each caption, 4:5 art direction and HD bottom-right signature metadata.
+The procedure preserves product-owner positioning, collaborator attribution,
+my/team/planned/result distinctions and asking before a seven-step framework.
+These fields describe required composition; no photo/signature has been rendered.
+The authoritative sources are Tim's current private README/voice-profile/logs,
+not the Mac-local candidate consolidation. No source bytes were supplied with
+Tim's hash manifests, so their contents/hashes have not been independently matched.
+
+Personal types and Git safeguards are implemented here; provider-only egress is
+not. The hard stop prevents any of these new roles from sending private context
+to a real worker in this branch. Existing Russell network policy is unchanged.
+The fake integration containers remain offline under the existing deployed helper;
+no production firewall or route was changed by these draft corrections.
+
+Open owner decisions remain: 10+/11 years, Sinar licence provenance, missing
+reference images/approvals, Meta-acting wording, Pro entitlements/support and setup
+fee timing. Until resolved, omit disputed experience/pricing claims, retain cautious
+capability wording, and report missing licence/reference approvals. The 16,000-
+character limit was already approved; full source files still need selection.

@@ -15,7 +15,7 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-CONTEXT_TYPES = ("instruction", "skill", "business_fact", "reference", "draft")
+CONTEXT_TYPES = ("instruction", "skill", "business_fact", "personal_fact", "reference", "draft")
 # Types whose text may be placed in the prompt as instructions to the worker.
 INSTRUCTION_TYPES = ("instruction", "skill")
 APPROVALS = ("approved", "unreviewed", "synthetic")
@@ -75,6 +75,8 @@ class Registry:
         e = self.entries.get(context_id)
         if e is None:
             raise ContextRejected(context_id, "unknown context id")
+        if e.type == "personal_fact" and role_id != "jame-preneur":
+            raise ContextRejected(context_id, "personal facts are restricted to jame-preneur")
         if role_id not in e.roles:
             raise ContextRejected(context_id, f"not permitted for role {role_id!r}")
         if e.type in INSTRUCTION_TYPES and e.approval == "unreviewed":
@@ -141,6 +143,8 @@ def load_registry(root: Path) -> Registry:
             raise RegistryError(f"{e.id}: approval must be one of {', '.join(APPROVALS)}")
         if not e.roles or any(r not in ROLES for r in e.roles):
             raise RegistryError(f"{e.id}: roles must be a non-empty subset of {', '.join(ROLES)}")
+        if e.type == "personal_fact" and e.roles != ("jame-preneur",):
+            raise RegistryError(f"{e.id}: personal_fact is restricted to jame-preneur only")
         if not re.fullmatch(r"[0-9a-f]{64}", e.sha256):
             raise RegistryError(f"{e.id}: sha256 must be 64 hex characters")
         entries[e.id] = e

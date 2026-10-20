@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
+STORY_HASHTAGS = "#JamePreneur #AI #Agents #Agentic #SI #Saas"
 NOTICE = "DRAFT for Jame review. Not approved for publishing."
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000, strip_whitespace=True)]
 Line = Annotated[str, StringConstraints(min_length=1, max_length=400, strip_whitespace=True)]
@@ -40,6 +41,19 @@ class Option(Strict):
     text: Line
 
 
+class HookOption(Option):
+    angle_name: Line
+    variant_type: Literal["control", "adjacent", "new"]
+    claim_source: Annotated[str, StringConstraints(max_length=400)]
+    risk_note: Line
+    number_classification: Literal["verified", "deliverable", "target", "unsupported", "none"]
+
+
+class FirstTest(Strict):
+    hook_id: Annotated[str, StringConstraints(max_length=3)]
+    rationale: Annotated[str, StringConstraints(max_length=1000)]
+
+
 class Caption(Strict):
     id: Literal["P1", "P2"]
     lines: Annotated[list[Line], Field(min_length=3, max_length=3)]
@@ -68,10 +82,11 @@ class CopySlide(Strict):
 
 
 class JPCopy(BaseDraft):
-    hooks: Annotated[list[Option], Field(max_length=5)]
+    hooks: Annotated[list[HookOption], Field(max_length=5)]
     sublines: Annotated[list[Option], Field(max_length=3)]
     ctas: Annotated[list[Option], Field(max_length=3)]
     visual_ideas: Annotated[list[Option], Field(max_length=3)]
+    recommended_first_test: FirstTest
     slide_outline: Annotated[list[CopySlide], Field(max_length=10)]
     captions: Annotated[list[Caption], Field(max_length=2)]
     hashtag_sets: Annotated[list[HashtagSet], Field(max_length=2)]
@@ -81,7 +96,11 @@ class JPCopy(BaseDraft):
         if self.status == "blocked":
             if any((self.hooks, self.sublines, self.ctas, self.visual_ideas, self.slide_outline, self.captions, self.hashtag_sets)):
                 raise ValueError("blocked copy must contain no draft content")
+            if self.recommended_first_test.hook_id or self.recommended_first_test.rationale:
+                raise ValueError("blocked copy must contain no test recommendation")
             return self
+        if self.recommended_first_test.hook_id not in {x.id for x in self.hooks} or not self.recommended_first_test.rationale.strip():
+            raise ValueError("recommend an included hook with a first-test rationale, not a declared winner")
         if not 4 <= len(self.hooks) <= 5 or any(not 2 <= len(getattr(self, n)) <= 3 for n in ("sublines", "ctas", "visual_ideas")):
             raise ValueError("draft requires four to five hooks and two to three S/C/V options")
         if len(self.captions) != 2 or len(self.hashtag_sets) != 2:
@@ -130,6 +149,9 @@ class StoryCaption(Strict):
     @model_validator(mode="after")
     def length(self):
         prose = " ".join(line for line in self.text.splitlines() if not line.lstrip().startswith("#"))
+        lines = [line.strip() for line in self.text.splitlines() if line.strip()]
+        if not lines or lines[-1] != STORY_HASHTAGS:
+            raise ValueError("each story caption must end with the exact approved hashtag line")
         if not 140 <= len(prose.split()) <= 220:
             raise ValueError("story captions must contain 140-220 prose words")
         return self
@@ -137,7 +159,11 @@ class StoryCaption(Strict):
 
 class JameStory(BaseDraft):
     story_id: Annotated[str, StringConstraints(pattern=r"^(S-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2,})?$", max_length=40)]
-    image_lines: Annotated[list[Line], Field(max_length=3)]
+    image_lines: Annotated[list[Line], Field(max_length=1)]
+    aspect_ratio: Literal["4:5"]
+    signature_placement: Literal["bottom-right"]
+    signature_quality: Literal["HD"]
+    signature_asset_id: Annotated[str, StringConstraints(max_length=400)]
     captions: Annotated[list[StoryCaption], Field(max_length=3)]
     photo_asset_id: str  # empty if not supplied, never an invented URL or path
     facts_used: Annotated[list[Text], Field(max_length=30)]
@@ -145,7 +171,7 @@ class JameStory(BaseDraft):
     @model_validator(mode="after")
     def platforms(self):
         if self.status == "blocked":
-            if self.image_lines or self.captions or self.facts_used or self.photo_asset_id:
+            if self.image_lines or self.captions or self.facts_used or self.photo_asset_id or self.signature_asset_id:
                 raise ValueError("blocked story must contain no invented content or photo")
             return self
         if not self.story_id or not self.image_lines or len(self.captions) != 3:
@@ -169,6 +195,8 @@ def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str)
         obj = MODELS[contract].model_validate_json(raw)
     except ValidationError:
         raise ValueError(f"output does not match {contract}") from None
+    if isinstance(obj, JPCopy) and any(h.claim_source and h.claim_source not in selected_ids for h in obj.hooks):
+        raise ValueError("hook claim_source must be a selected source ID or empty for no factual claim")
     if set(obj.approved_source_references) - set(selected_ids):
         raise ValueError("content output cites sources not selected for this task")
     # This is an output punctuation check, not a prohibition on source-file punctuation.

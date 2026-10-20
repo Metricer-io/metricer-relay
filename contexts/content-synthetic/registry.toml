@@ -51,13 +51,13 @@ type = "instruction"
 roles = ["jame-preneur"]
 source = "metricer-relay synthetic fixture"
 version = "1"
-sha256 = "bfee1d28db81ae665fc91daf4038673cc7508bfb31336ddc1616a547de5e4543"
+sha256 = "5c401bb23dc1a5493d042cb8aa6c2655e15c395b6fb0bab11fadbf705976dae4"
 approval = "synthetic"
 
 [[context]]
-id = "jame-preneur.business_fact.synthetic"
-path = "jame-preneur-business_fact.md"
-type = "business_fact"
+id = "jame-preneur.personal_fact.synthetic"
+path = "jame-preneur-personal_fact.md"
+type = "personal_fact"
 roles = ["jame-preneur"]
 source = "metricer-relay synthetic fixture"
 version = "1"

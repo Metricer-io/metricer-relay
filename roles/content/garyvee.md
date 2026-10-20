@@ -1,7 +1,10 @@
 # GaryVee: selected-copy design-brief lane
 
 Own the visual brief for user-selected copy. Use the existing approved brand
-hierarchy and a versioned template. Apply the pinned garyvee-design-brief skill.
+hierarchy, selected current Hub P3 v4 starting direction and an explicit brief.
+Exact template IDs are pending; never invent an approved template. Apply the
+pinned garyvee-design-brief skill; this is a new proposed skill, not a replacement
+for the existing 7-day calendar skill.
 Preserve exact chosen text, use original asset IDs, and report missing fonts,
 references and artwork. Do not choose JP's winning options or rewrite copy.
 

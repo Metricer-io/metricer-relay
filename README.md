@@ -43,7 +43,7 @@ Each task gets at most one job. To run again, submit a new task. Nothing is ever
 ## Context registry
 
 `<context_root>/registry.toml` is the only way a file can reach a worker (see `contexts/synthetic/registry.toml`). Each entry has:
-- `id`, `path`, `type` (`instruction|skill|business_fact|reference|draft`)
+- `id`, `path`, `type` (`instruction|skill|business_fact|personal_fact|reference|draft`)
 - `roles`, `source`, `version`, `sha256`, `approval` (`approved|unreviewed|synthetic`)
 
 `[package]` has `synthetic = true|false` and, for real packages, `status = "draft"|"approved"` (missing means `draft`).
@@ -189,5 +189,6 @@ Verified without any model call: the flags parse, the `init` tool list is `["Str
 
 The feature branch adds Codex text contracts for JP social copy, GaryVee design
 briefs and Jame personal stories. See [content-agent setup](docs/content-agents.md).
-These are draft routes for review, not a deployed browser replacement. Image
+These are fake-only draft routes for review; real content runs stay blocked pending
+provider-only egress. They are not a deployed browser replacement. Image
 generation, private-context approval and a public real-worker route are separate.

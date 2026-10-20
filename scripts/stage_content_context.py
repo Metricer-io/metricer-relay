@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -23,6 +24,11 @@ def stage(selection: dict, destination: Path) -> dict:
     role = selection['role']
     if role not in ROLE_CONTRACTS:
         raise ValueError('unsupported content role')
+    # Resolve before inspecting ancestors: symlink aliases must not bypass this rule.
+    destination = destination.expanduser().resolve()
+    for parent in (destination, *destination.parents):
+        if (parent / ".git").exists() or all((parent / x).exists() for x in ("HEAD", "objects", "refs")):
+            raise ValueError("private context must be staged outside Git repositories, including ignored paths")
     entries = selection['files']
     if not 1 <= len(entries) <= 20:
         raise ValueError('select 1-20 explicit files')
@@ -35,8 +41,15 @@ def stage(selection: dict, destination: Path) -> dict:
         if not isinstance(cid, str) or not ID_RE.fullmatch(cid) or cid in seen:
             raise ValueError('invalid or duplicate context id')
         seen.add(cid)
-        if typ not in ('instruction', 'skill', 'business_fact', 'reference'):
+        if typ not in ('instruction', 'skill', 'business_fact', 'personal_fact', 'reference'):
             raise ValueError('unsupported context type')
+        if typ == "personal_fact" and role != "jame-preneur":
+            raise ValueError("personal facts cannot be staged for JP or GaryVee")
+        source = entry['source']
+        if not isinstance(source, str) or not source.strip() or len(source) > 300 or any(c in source for c in "\n\r\x00"):
+            raise ValueError("source must be a short logical provenance label")
+        if re.search(r"(^|\s)(/|~/|[A-Za-z]:[\\/]|file://)", source):
+            raise ValueError("source must use a logical Hub/skill reference, not an absolute filesystem path")
         p = Path(entry['path'])
         if not p.is_absolute() or not p.is_file() or p.is_symlink():
             raise ValueError('use explicit absolute regular source files, not symlinks')
@@ -51,8 +64,9 @@ def stage(selection: dict, destination: Path) -> dict:
     chars = sum(s[2] for s in staged)
     if chars > Limits().max_context_chars:
         raise ValueError(f'selected context is {chars} characters; limit is {Limits().max_context_chars}; select smaller references, no automatic truncation')
-    if not any(e['type'] in ('instruction', 'skill') for e, _, _ in staged) or not any(e['type'] == 'business_fact' for e, _, _ in staged):
-        raise ValueError('select a role instruction/skill and relevant approved-source facts for review')
+    fact_type = 'personal_fact' if role == 'jame-preneur' else 'business_fact'
+    if not any(e['type'] in ('instruction', 'skill') for e, _, _ in staged) or not any(e['type'] == fact_type for e, _, _ in staged):
+        raise ValueError(f'select a role instruction/skill and {fact_type} sources for review')
     version = str(selection['version'])
     # Write privately and publish the complete draft atomically within its parent.
     destination.parent.mkdir(parents=True, exist_ok=True)
