@@ -375,30 +375,52 @@ def test_copy_wash_stops_at_the_workflow_and_final_pixels_keep_the_waves(tmp_pat
     assert checks == {'no_dark_purple': True, 'no_grey_cast': True, 'waves_visible': True} and meta['review_warnings'] == []
 
 
-def test_header_layout_uses_the_lavender_palette_and_fades_without_a_panel_edge(tmp_path):
-    from PIL import Image, ImageDraw
+def test_header_layout_uses_procedural_waves_without_generated_scenery(tmp_path):
+    from PIL import Image
     assets = Assets.load(private_assets())
-    # Like the recovered C-04 background: light waves with one dark purple arch.
-    scene = Image.new('RGB', (1122, 1402), '#FBFAFE'); draw = ImageDraw.Draw(scene)
-    for i, y in enumerate(range(620, 1402, 70)):
-        draw.ellipse((-400, y, 1500, y + 380), outline=('#8F86D8', '#B9B0EE', '#D5CDF6')[i % 3], width=46)
-    draw.arc((330, 820, 1010, 1500), 180, 360, fill='#3B3470', width=90)
-    raw = io.BytesIO(); scene.save(raw, format='PNG')
-    meta = render.render(raw.getvalue(), dict(LEGACY), assets, tmp_path / 'header.png')
-    assert meta['selected_text'] == {k: LEGACY[k] for k in ('heading', 'description', 'cta')}
-    assert set(meta['fonts_used']) <= set(render.LAYOUT_ASSETS['p3-header']) and meta['fallback_glyphs'] == []
-    wash = meta['background']['copy_wash']
-    assert wash['opaque_through_row'] < 640 < wash['clear_from_row']
+    # Header output cannot inherit a provider's scenery, text or grain, regardless of input.
+    slide = {**LEGACY, 'description': 'A selected sentence. Another selected sentence for review.'}
+    meta = render.render(png('#101080'), slide, assets, tmp_path / 'header.png')
+    other = render.render(png('#FFFFFF'), slide, assets, tmp_path / 'other.png')
+    assert meta['sha256'] == other['sha256']
+    assert meta['selected_text'] == {k: slide[k] for k in ('heading', 'description', 'cta')}
+    assert ' '.join(meta['description_lines']) == slide['description']
+    assert meta['geometry']['heading_size'] == 134 and meta['geometry']['description_size'] == 52
+    assert meta['background']['kind'] == 'procedural' and not meta['background']['provider_image_used']
+    assert meta['background']['source_sha256'] == other['background']['source_sha256']
+    assert meta['mascot_alpha'] == 'transparent' and meta['geometry']['mascot_visible_bbox'][2] == 1024
+    assert meta['fallback_glyphs'] == []
+    assert set(meta['assets_used']) == {'asset.mascot.met', 'asset.font.sinar-bold', 'asset.font.sinar-regular'}
+    assert all(run['weight'] == 'bold' for run in meta['text_runs'] if run['block'] == 'cta')
     with Image.open(tmp_path / 'header.png') as image:
-        final = image.convert('RGB')
-    # No panel edge: down the gutters, neighbouring rows through the fade never jump.
-    for x in (4, 540, 1075):
-        rows = [final.getpixel((x, y)) for y in range(wash['opaque_through_row'], wash['clear_from_row'] + 20)]
-        assert max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(rows, rows[1:])) <= 6, x
-    assert final.getpixel((4, 20)) == render._rgb(render.WAVE_BASE)
-    checks = meta['palette']['measured']['checks']
-    assert checks == {'no_dark_purple': True, 'no_grey_cast': True, 'waves_visible': True} and meta['review_warnings'] == []
-    assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
+        assert image.size == (1080, 1350) and image.mode == 'RGB'
+        assert image.getpixel((4, 20)) == render._rgb(render.WAVE_BASE)
+        # There is no horizontal panel boundary in the old join area.
+        for x in (4, 540, 1075):
+            rows = [image.getpixel((x, y)) for y in range(600, 800)]
+            assert max(max(abs(a-b) for a,b in zip(p,q)) for p,q in zip(rows, rows[1:])) <= 6
+    assert meta['palette']['measured']['checks'] == {'no_dark_purple': True, 'no_grey_cast': True, 'waves_visible': True}
+    assert meta['review_warnings'] == []
+    with pytest.raises(CompositionError, match='overwrite'):
+        render.render(b'', slide, assets, tmp_path / 'header.png')
+
+
+def test_header_dispatcher_delivers_owned_image_without_a_provider_turn(tmp_path, monkeypatch):
+    run = run_dispatcher(tmp_path, monkeypatch, 2, LEGACY)
+    assert run.result['state'] == 'succeeded', (run.out / 'operator-error.txt').read_text()
+    assert run.prompts == [] and run.result['model'] is None
+    assert run.result['usage'] == {'input_tokens': 0, 'output_tokens': 0, 'total_tokens': 0}
+    assert not (run.out / 'generated-background.png').exists()
+    assert (run.launched / run.r['image_id']).exists()  # A render is still an audited, one-shot job.
+    status, raw = run.q.result(image_id=run.r['image_id'], caller=run.policy['caller'])
+    report = run.q.report(image_id=run.r['image_id'], caller=run.policy['caller'])
+    assert hashlib.sha256(raw).hexdigest() == status['image_sha256'] == report['image']['sha256']
+    assert status['selected_text'] == run.r['selected_text']
+    assert report['execution'] == {'mode': 'local-compositor', 'model_invoked': False}
+    assert report['generation_inputs'] == {'style_reference': None, 'reference_images_supplied': 0}
+    assert report['generated_background'] == {'sha256': None, 'retained_privately': False}
+    with pytest.raises(ValueError):
+        run.q.result(image_id=run.r['image_id'], caller='oauth:another-client')
 
 
 def test_centre_fill_distinguishes_waves_from_an_occluded_feature():

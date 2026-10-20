@@ -206,71 +206,150 @@ class Type:
         return {'text_runs':self.drawn,'fallback_glyph_runs':fallback,'fonts_used':dict(sorted(used.items()))}
 
 
+PROCEDURAL_WAVE_PALETTE={'background':'#FDFDFE','light':'#F3F1FE','main':'#EDEBFD','deep':'#E0DBFD','foot':'#FEFEFE'}
+
+def _procedural_rgb(colour): return tuple(int(colour[i:i+2],16) for i in (1,3,5))
+
+def _curve(start,segments):
+    points=[start]; p=start
+    for a,b,q in segments:
+        for k in range(1,121):
+            t=k/120;u=1-t
+            points.append(tuple(u**3*p[j]+3*u*u*t*a[j]+3*u*t*t*b[j]+t**3*q[j] for j in (0,1)))
+        p=q
+    return points
+
+def abstract_waves(width=1080,height=1350):
+    """Smooth crossing ribbons restricted to the lower part; no objects or grain."""
+    from PIL import Image, ImageDraw, ImageFilter
+    scale=2; W,H=width*scale,height*scale
+    canvas=Image.new('RGB',(W,H),PROCEDURAL_WAVE_PALETTE['background'])
+    ribbons=[
+      ((-80,994),[
+        ((120,840),(280,1000),(478,1060)),((758,1140),(930,1010),(1160,645)),
+        ((1060,1080),(850,1240),(610,1178)),((320,1105),(135,925),(-80,1056))],.46),
+      ((-80,1040),[
+        ((130,900),(310,1060),(565,1190)),((800,1310),(1000,1160),(1160,1000)),
+        ((1000,1250),(800,1345),(590,1270)),((310,1160),(130,963),(-80,1103))],.94),
+      ((-80,1125),[
+        ((200,981),(320,1128),(565,1224)),((770,1305),(960,1225),(1160,1114)),
+        ((1050,1300),(820,1390),(580,1299)),((300,1200),(100,1045),(-80,1180))],.74),
+      ((-80,1258),[
+        ((180,1125),(310,1305),(560,1291)),((800,1255),(1000,1170),(1160,1135)),
+        ((1000,1310),(820,1400),(560,1370)),((310,1360),(150,1180),(-80,1325))],.53),
+    ]
+    for start,segments,strength in ribbons:
+        pts=[(x/1080*W,y/1350*H) for x,y in _curve(start,segments)]
+        mask=Image.new('L',(W,H));ImageDraw.Draw(mask).polygon(pts,fill=255)
+        mask=mask.filter(ImageFilter.GaussianBlur(.65*scale))
+        # Strongest lavender is confined to the band about 75% down; soften the foot.
+        strip=Image.new('RGB',(1,H));colours=[]
+        for y in range(H):
+            f=y/(H-1);deep=max(0,1-abs(f-.75)/.12)*strength
+            light=_procedural_rgb(PROCEDURAL_WAVE_PALETTE['light']);main=_procedural_rgb(PROCEDURAL_WAVE_PALETTE['main']);dark=_procedural_rgb(PROCEDURAL_WAVE_PALETTE['deep'])
+            base=tuple(light[k]+(main[k]-light[k])*strength for k in range(3))
+            colours.append(tuple(round(base[k]+(dark[k]-base[k])*deep) for k in range(3)))
+        strip.putdata(colours)
+        canvas=Image.composite(strip.resize((W,H)),canvas,mask)
+    foot=Image.new('L',(1,H));values=[]
+    for y in range(H):
+        t=max(0,min(1,(y/(H-1)-.92)/.08));values.append(round(255*t*t*(3-2*t)))
+    foot.putdata(values)
+    canvas=Image.composite(Image.new('RGB',(W,H),PROCEDURAL_WAVE_PALETTE['foot']),canvas,foot.resize((W,H)))
+    return canvas.resize((width,height),Image.Resampling.LANCZOS)
+
+
+def _header_description_lines(typography, text, width):
+    """Preserve explicit rows; prefer sentence boundaries and avoid one-word final lines."""
+    import re
+    result=[]
+    for paragraph in text.split('\n'):
+        for sentence in re.split(r'(?<=[.!?]) +',paragraph):
+            lines=typography.wrap(sentence,'regular',52,width)
+            if len(lines)>1:
+                # Keep the last phrase together without dropping, replacing or reordering words.
+                previous,last=lines[-2].split(),lines[-1].split()
+                while len(last)<3 and len(previous)>1:
+                    candidate=[previous[-1]]+last
+                    if typography.width(' '.join(candidate),'regular',52)>width:break
+                    last=candidate;previous.pop()
+                lines[-2:]=[' '.join(previous),' '.join(last)]
+            result.extend(lines)
+    return result
+
+
 def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
-    """Draw exact selected copy and original mascot; refuse clipping instead of dropping words."""
-    from PIL import Image, ImageDraw, ImageOps
+    """Header slides use approved code-drawn waves, never generated scenery.
+
+    The background argument is retained for the existing renderer interface. It is
+    unused for this layout; labelled-step composition still uses its provider image.
+    """
+    from PIL import Image, ImageDraw
     Image.MAX_IMAGE_PIXELS = 9_000_000
     heading,description,cta=(slide.get(k,'') for k in ('heading','description','cta'))
     if any(not isinstance(t,str) or len(t)>2000 or '—' in t for t in (heading,description,cta)) or not heading.strip():
         raise CompositionError('invalid selected image copy')
-    if destination.exists():
-        raise CompositionError('never overwrite an image artifact')
-    typography=Type(assets)
-    width=944
-    description_lines=typography.wrap(description,'regular',42,width) if description else []
+    if destination.exists():raise CompositionError('never overwrite an image artifact')
+    typography=Type(assets);width=960;left=60
+    description_lines=_header_description_lines(typography,description,width) if description else []
     if len(description_lines)>3:raise CompositionError('subheading exceeds three readable lines','layout_fit')
-    for size in range(108,59,-2):
-        lines=typography.wrap(heading,'bold',size,width)
-        end=230+size+len(lines)*int(size*1.08)+5+len(description_lines)*54
-        if len(lines)<=3 and end<=625:break
+    for size in range(134,83,-2):
+        try:lines=typography.wrap(heading,'bold',size,width)
+        except CompositionError as error:
+            if error.category=='layout_fit':continue
+            raise
+        pitch=round(size*136/134)
+        body_baseline=296+(len(lines)-1)*pitch+104
+        if len(lines)<=3 and body_baseline+max(0,len(description_lines)-1)*58<=820:break
     else:raise CompositionError('heading cannot fit without changing selected copy','layout_fit')
-    with Image.open(io.BytesIO(background)) as source:
-        if source.format not in ('PNG','JPEG','WEBP') or source.width*source.height>9_000_000:
-            raise CompositionError('unsupported generated image','provider_failure')
-        source_size=list(source.size)
-        canvas=_lavender_waves(ImageOps.fit(source.convert('RGB'),(1080,1350),method=Image.Resampling.LANCZOS))
-    # Quiet ground behind the copy that fades into the recoloured waves, never a hard panel edge.
-    wash_until,wash_clear=end+10,end+130
-    wash=Image.new('L',(1,1350));wash.putdata([255 if y<=wash_until else max(0,round(255*(wash_clear-y)/(wash_clear-wash_until))) for y in range(1350)])
-    canvas=Image.composite(Image.new('RGB',(1080,1350),WAVE_BASE),canvas,wash.resize((1080,1350))).convert('RGBA')
-    draw=ImageDraw.Draw(canvas)
-    baseline=230+size
+    canvas=abstract_waves()
+    raw=io.BytesIO();canvas.save(raw,format='PNG',optimize=True)
+    background_sha256=hashlib.sha256(raw.getvalue()).hexdigest()
+    canvas=canvas.convert('RGBA');draw=ImageDraw.Draw(canvas)
+    baseline=296
     for i,line in enumerate(lines):
-        typography.draw(draw,(68,baseline),line,'bold',size,'#07080D' if i==0 else '#635BFF','heading')
-        baseline+=int(size*1.08)
-    baseline+=5
+        typography.draw(draw,(left,baseline),line,'bold',size,'#07080D' if i==0 else '#635BFF','heading')
+        baseline+=pitch
+    baseline=body_baseline
     for line in description_lines:
-        typography.draw(draw,(68,baseline),line,'regular',42,'#737786','description');baseline+=54
-    if baseline>625:raise CompositionError('copy overlaps the explanatory visual','layout_fit')
-    # Original Met is composited as-is, not generated/redrawn.
+        typography.draw(draw,(left,baseline),line,'regular',52,'#737786','description');baseline+=58
     with Image.open(io.BytesIO(assets.bytes('asset.mascot.met'))) as mascot:
-        mascot=mascot.convert('RGBA');mascot.thumbnail((165,165),Image.Resampling.LANCZOS)
-        canvas.alpha_composite(mascot,(1080-68-mascot.width,35))
+        mascot=mascot.convert('RGBA');mascot.thumbnail((172,172),Image.Resampling.LANCZOS)
+        visible=mascot.getbbox()
+        if visible is None:raise CompositionError('original Met has no visible pixels','missing_asset')
+        mascot_xy=(1024-visible[2],48-visible[1])
+        mascot_alpha='transparent' if mascot.getextrema()[3][0]<255 else 'opaque'
+        mascot_box=[mascot_xy[0]+visible[0],mascot_xy[1]+visible[1],mascot_xy[0]+visible[2],mascot_xy[1]+visible[3]]
+        canvas.alpha_composite(mascot,mascot_xy)
     if cta:
-        text_width=typography.width(cta,'medium',38)
+        text_width=typography.width(cta,'bold',40)
         if text_width>680:raise CompositionError('CTA too wide for the medium button','layout_fit')
-        button_width=int(text_width+100);x=(1080-button_width)//2
-        draw.rounded_rectangle((x,1210,x+button_width,1290),radius=22,fill='#635BFF')
-        typography.draw(draw,(x+50,1264),cta,'medium',38,'#FFFFFF','cta')
-    final=canvas.convert('RGB')
-    measured=_wave_measurement(final,wash_clear)
+        button_width=max(450,int(text_width+100));x=(1080-button_width)//2
+        draw.rounded_rectangle((x,1104,x+button_width,1204),radius=24,fill='#635BFF')
+        typography.draw(draw,((1080-text_width)/2,1169),cta,'bold',40,'#FFFFFF','cta')
+    final=canvas.convert('RGB');measured=_wave_measurement(final,850)
     destination.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
-    final.save(destination,format='PNG',optimize=True)
-    destination.chmod(0o600)
+    with os.fdopen(os.open(destination,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
+        final.save(f,format='PNG',optimize=True)
+    evidence=typography.evidence()
+    used={'asset.mascot.met':assets.entries['asset.mascot.met']['sha256'],**evidence['fonts_used']}
+    warnings=['final-pixel wave check failed: '+k for k,ok in measured['checks'].items() if not ok]
+    if mascot_alpha=='opaque':warnings.append('original Met has an opaque background; composited unaltered, a transparent original is needed')
     metadata={'width':1080,'height':1350,'format':'PNG','review_status':'draft',
               'layout':'P3 starting-direction draft; no approved exact template ID',
               'selected_text':{'heading':heading,'description':description,'cta':cta},
               'heading_lines':lines,'description_lines':description_lines,
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
-              'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
-              'wave_palette':[WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT],
-              'background':{'source_sha256':hashlib.sha256(background).hexdigest(),'source_size':source_size,
-                            'fit':'centre crop to 1080x1350, Lanczos',
-                            'recolour':'luminance mapped onto the wave palette; deep tone capped to the band near 75% height; foot fade from 94% height',
-                            'copy_wash':{'opaque_through_row':wash_until,'clear_from_row':wash_clear}},
-              'palette':{'measured':measured},
-              'review_warnings':['final-pixel wave check failed: '+k for k,ok in measured['checks'].items() if not ok],
-              'report_version':REPORT_VERSION,'renderer':renderer_identity(),**typography.evidence(),
+              'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],'mascot_alpha':mascot_alpha,
+              'geometry':{'left_margin':left,'text_width':width,'heading_size':size,'heading_first_baseline':296,
+                          'heading_line_pitch':pitch,'description_size':52,'description_first_baseline':body_baseline,
+                          'description_line_pitch':58,'mascot_visible_bbox':mascot_box},
+              'wave_palette':list(PROCEDURAL_WAVE_PALETTE.values()),
+              'background':{'kind':'procedural','generator':'metricer-abstract-ribbons/v1',
+                            'source_sha256':background_sha256,'source_size':[1080,1350],
+                            'provider_image_used':False,'generator_renderer_sha256':renderer_identity()['renderer_sha256']},
+              'palette':{'measured':measured},'review_warnings':warnings,
+              'assets_used':used,'report_version':REPORT_VERSION,'renderer':renderer_identity(),**evidence,
               'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}
     destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
     destination.with_suffix('.json').chmod(0o600)
@@ -282,7 +361,7 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
 WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT='#FDFDFE','#F3F1FE','#EDEBFD','#E0DBFD','#FEFEFE'
 WAVE_DEEP_AT=.75
 STEP_WEIGHTS={'heading':'bold','description':'regular','pill':'semibold','step':'bold','cta':'bold'}
-HEADER_WEIGHTS={'heading':'bold','description':'regular','cta':'medium'}
+HEADER_WEIGHTS={'heading':'bold','description':'regular','cta':'bold'}
 HEADING_INK,HEADING_ACCENT,DESCRIPTION_INK='#07080D','#635BFF','#5D6070'
 GLOW=(99,91,255)
 
