@@ -86,9 +86,12 @@ class ImageDispatcher:
             provider.require_provider_egress(self.cfg.container_helper_conf)
             ws=self.cfg.data_dir/'tasks'/iid;ws.mkdir(mode=0o700)
             (ws/'out').mkdir(mode=0o700);(ws/'assets').mkdir(mode=0o700)
-            refid='asset.ref.p3-v4-approved';refs=[]
+            # Generation inputs are recorded apart from the compositor's assets: the provider sees only these.
+            refid='asset.ref.p3-v4-approved';refs=[];style_reference=None
             if refid in assets.entries:
-                (ws/'assets'/'style.png').write_bytes(assets.bytes(refid));refs=['/work/assets/style.png']
+                ref=assets.bytes(refid);(ws/'assets'/'style.png').write_bytes(ref);refs=['/work/assets/style.png']
+                style_reference={'asset_id':refid,'sha256':jobs.digest(ref),'bytes':len(ref),
+                                 'verified':'registry hash checked on read, before staging'}
             prompt=('Use the built-in image tool to make exactly one polished 4:5 background illustration for a business social post. '
                     'No text, letters, numbers, logos, mascots, screenshots, charts with numerical results, or watermarks. '
                     'Keep the upper half very quiet off-white for copy added later. Put the meaningful illustrative scene in the lower half, '
@@ -119,6 +122,7 @@ class ImageDispatcher:
                                           'image_policy_sha256':ph,'asset_registry_sha256':p['asset_registry_sha256']},
                               'source':{'design_job_id':req['design_job_id'],'design_sha256':req['design_sha256'],
                                         'slide_index':req['slide_index'],'manifest_hash':req['manifest_hash']},
+                              'generation_inputs':{'style_reference':style_reference,'reference_images_supplied':len(refs)},
                               'generated_background':{'sha256':evidence.get('image_sha256'),'retained_privately':True},
                               'review_status':'draft for Jame review; not published'}
             if meta.get('review_warnings'):result['review_warnings']=meta['review_warnings']

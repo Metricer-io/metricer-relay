@@ -58,6 +58,9 @@ Images produced after this change carry `report_version`
 - `identity`: the policy's `release_id` (when recorded), Relay version and the renderer,
   provider, image-policy and asset-registry hashes.
 - `source`: design job, design hash, slide index and manifest hash.
+- `generation_inputs`: what the image provider was given, kept separate from the
+  compositor's assets: the style-reference asset id, its registry-verified SHA-256 and
+  size, and the number of reference images supplied.
 - `generated_background`: SHA-256 of the generated background, which is kept privately.
 - `composition`: every drawn line with its actual font runs (asset id, font SHA-256,
   symbol fallback flag), the permitted fallback glyphs and their blocks, every asset used

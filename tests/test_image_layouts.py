@@ -284,6 +284,11 @@ def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monke
     report = q.report(image_id=r['image_id'], caller=policy['caller'])
     assert report['image']['sha256'] == hashlib.sha256(raw).hexdigest() == status['image_sha256']
     assert report['identity']['renderer_sha256'] == policy['renderer_sha256'] and report['source']['manifest_hash'] == r['manifest_hash']
+    ref = json.loads(Path(policy['asset_registry']).read_text())['assets']['asset.ref.p3-v4-approved']
+    assert report['generation_inputs'] == {'reference_images_supplied': 1, 'style_reference': {
+        'asset_id': 'asset.ref.p3-v4-approved', 'sha256': ref['sha256'], 'bytes': ref['bytes'],
+        'verified': 'registry hash checked on read, before staging'}}
+    assert 'asset.ref.p3-v4-approved' not in report['composition']['assets_used']
     kept = run.out / 'generated-background.png'
     assert report['generated_background']['retained_privately'] and kept.stat().st_mode & 0o777 == 0o600
     assert report['composition']['background']['source_sha256'] == hashlib.sha256(kept.read_bytes()).hexdigest()
