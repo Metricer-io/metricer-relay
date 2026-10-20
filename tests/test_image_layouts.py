@@ -375,6 +375,32 @@ def test_copy_wash_stops_at_the_workflow_and_final_pixels_keep_the_waves(tmp_pat
     assert checks == {'no_dark_purple': True, 'no_grey_cast': True, 'waves_visible': True} and meta['review_warnings'] == []
 
 
+def test_header_layout_uses_the_lavender_palette_and_fades_without_a_panel_edge(tmp_path):
+    from PIL import Image, ImageDraw
+    assets = Assets.load(private_assets())
+    # Like the recovered C-04 background: light waves with one dark purple arch.
+    scene = Image.new('RGB', (1122, 1402), '#FBFAFE'); draw = ImageDraw.Draw(scene)
+    for i, y in enumerate(range(620, 1402, 70)):
+        draw.ellipse((-400, y, 1500, y + 380), outline=('#8F86D8', '#B9B0EE', '#D5CDF6')[i % 3], width=46)
+    draw.arc((330, 820, 1010, 1500), 180, 360, fill='#3B3470', width=90)
+    raw = io.BytesIO(); scene.save(raw, format='PNG')
+    meta = render.render(raw.getvalue(), dict(LEGACY), assets, tmp_path / 'header.png')
+    assert meta['selected_text'] == {k: LEGACY[k] for k in ('heading', 'description', 'cta')}
+    assert set(meta['fonts_used']) <= set(render.LAYOUT_ASSETS['p3-header']) and meta['fallback_glyphs'] == []
+    wash = meta['background']['copy_wash']
+    assert wash['opaque_through_row'] < 640 < wash['clear_from_row']
+    with Image.open(tmp_path / 'header.png') as image:
+        final = image.convert('RGB')
+    # No panel edge: down the gutters, neighbouring rows through the fade never jump.
+    for x in (4, 540, 1075):
+        rows = [final.getpixel((x, y)) for y in range(wash['opaque_through_row'], wash['clear_from_row'] + 20)]
+        assert max(max(abs(a - b) for a, b in zip(p, q)) for p, q in zip(rows, rows[1:])) <= 6, x
+    assert final.getpixel((4, 20)) == render._rgb(render.WAVE_BASE)
+    checks = meta['palette']['measured']['checks']
+    assert checks == {'no_dark_purple': True, 'no_grey_cast': True, 'waves_visible': True} and meta['review_warnings'] == []
+    assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
+
+
 def test_centre_fill_distinguishes_waves_from_an_occluded_feature():
     from PIL import Image, ImageDraw
 

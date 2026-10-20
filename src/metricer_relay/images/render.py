@@ -215,13 +215,6 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
         raise CompositionError('invalid selected image copy')
     if destination.exists():
         raise CompositionError('never overwrite an image artifact')
-    with Image.open(io.BytesIO(background)) as source:
-        if source.format not in ('PNG','JPEG','WEBP') or source.width*source.height>9_000_000:
-            raise CompositionError('unsupported generated image','provider_failure')
-        canvas=ImageOps.fit(source.convert('RGB'),(1080,1350),method=Image.Resampling.LANCZOS).convert('RGBA')
-    # Quiet header guarantees phone-readable copy while preserving the lower illustration.
-    draw=ImageDraw.Draw(canvas)
-    draw.rectangle((0,0,1080,635),fill='#FAFAFB')
     typography=Type(assets)
     width=944
     description_lines=typography.wrap(description,'regular',42,width) if description else []
@@ -231,6 +224,16 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
         end=230+size+len(lines)*int(size*1.08)+5+len(description_lines)*54
         if len(lines)<=3 and end<=625:break
     else:raise CompositionError('heading cannot fit without changing selected copy','layout_fit')
+    with Image.open(io.BytesIO(background)) as source:
+        if source.format not in ('PNG','JPEG','WEBP') or source.width*source.height>9_000_000:
+            raise CompositionError('unsupported generated image','provider_failure')
+        source_size=list(source.size)
+        canvas=_lavender_waves(ImageOps.fit(source.convert('RGB'),(1080,1350),method=Image.Resampling.LANCZOS))
+    # Quiet ground behind the copy that fades into the recoloured waves, never a hard panel edge.
+    wash_until,wash_clear=end+10,end+130
+    wash=Image.new('L',(1,1350));wash.putdata([255 if y<=wash_until else max(0,round(255*(wash_clear-y)/(wash_clear-wash_until))) for y in range(1350)])
+    canvas=Image.composite(Image.new('RGB',(1080,1350),WAVE_BASE),canvas,wash.resize((1080,1350))).convert('RGBA')
+    draw=ImageDraw.Draw(canvas)
     baseline=230+size
     for i,line in enumerate(lines):
         typography.draw(draw,(68,baseline),line,'bold',size,'#07080D' if i==0 else '#635BFF','heading')
@@ -249,8 +252,10 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
         button_width=int(text_width+100);x=(1080-button_width)//2
         draw.rounded_rectangle((x,1210,x+button_width,1290),radius=22,fill='#635BFF')
         typography.draw(draw,(x+50,1264),cta,'medium',38,'#FFFFFF','cta')
+    final=canvas.convert('RGB')
+    measured=_wave_measurement(final,wash_clear)
     destination.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
-    canvas.convert('RGB').save(destination,format='PNG',optimize=True)
+    final.save(destination,format='PNG',optimize=True)
     destination.chmod(0o600)
     metadata={'width':1080,'height':1350,'format':'PNG','review_status':'draft',
               'layout':'P3 starting-direction draft; no approved exact template ID',
@@ -258,6 +263,13 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
               'heading_lines':lines,'description_lines':description_lines,
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
+              'wave_palette':[WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT],
+              'background':{'source_sha256':hashlib.sha256(background).hexdigest(),'source_size':source_size,
+                            'fit':'centre crop to 1080x1350, Lanczos',
+                            'recolour':'luminance mapped onto the wave palette; deep tone capped to the band near 75% height; foot fade from 94% height',
+                            'copy_wash':{'opaque_through_row':wash_until,'clear_from_row':wash_clear}},
+              'palette':{'measured':measured},
+              'review_warnings':['final-pixel wave check failed: '+k for k,ok in measured['checks'].items() if not ok],
               'report_version':REPORT_VERSION,'renderer':renderer_identity(),**typography.evidence(),
               'sha256':hashlib.sha256(destination.read_bytes()).hexdigest()}
     destination.with_suffix('.json').write_text(json.dumps(metadata,indent=2,ensure_ascii=False))
