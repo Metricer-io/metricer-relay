@@ -142,6 +142,7 @@ def test_labelled_render_exact_text_fonts_dimensions_and_new_candidate(tmp_path)
         assert meta['font_sha256'][aid] == assets.entries[aid]['sha256']
     assert meta['font_weights'] == {'heading': 'bold', 'description': 'regular', 'pill': 'semibold',
                                     'step': 'bold', 'cta': 'bold'}
+    assert meta['background_centre_bridged'] is False
     assert ' '.join(meta['heading_lines']) == slide['heading']  # frozen heading drawn as selected
     assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
     assert meta['sha256'] == hashlib.sha256((tmp_path / 'candidate.png').read_bytes()).hexdigest()
@@ -263,8 +264,25 @@ def test_dark_generated_waves_are_recoloured_into_the_light_palette():
         draw.ellipse((-300, y, 1380, y + 400), outline=('#53497F', '#958CE1', '#D5C4ED')[i % 3], width=40)
     out = render._lavender_waves(scene)
     lightest = tuple(min(c) for c in zip(*[out.getpixel((x, y)) for x in range(0, 1080, 7) for y in range(0, 1350, 7)]))
-    assert lightest >= (0xE0, 0xDB, 0xFD)  # deepest allowed tone; never dark purple
+    assert all(actual >= floor for actual, floor in zip(lightest, (0xE0, 0xDB, 0xFD)))
     assert out.getpixel((540, 20)) == (0xFD, 0xFD, 0xFE) and out.getpixel((540, 1349)) == (0xFE, 0xFE, 0xFE)
     band = min(out.getpixel((x, int(1350 * render.WAVE_DEEP_AT)))[0] for x in range(0, 1080, 3))
     upper = min(out.getpixel((x, 760))[0] for x in range(0, 1080, 3))
     assert band < upper  # only the band around 75% down reaches the deep tone
+
+
+def test_centre_fill_distinguishes_waves_from_an_occluded_feature():
+    from PIL import Image, ImageDraw
+
+    # Curved, low-contrast waves should retain their continuity through the card column.
+    waves = Image.new('RGB', (1080, 1350), '#FDFDFE')
+    draw = ImageDraw.Draw(waves)
+    draw.ellipse((-900, 650, 1700, 2100), fill='#E0DBFD')
+    draw.ellipse((-700, 850, 1900, 2200), fill='#F3F1FE')
+    assert render._centre_feature(waves, 300, 780) is False
+
+    # A high-contrast central illustration needs the legacy fill, rather than being
+    # left half-visible behind the deterministic cards.
+    feature = waves.copy()
+    ImageDraw.Draw(feature).rounded_rectangle((400, 450, 680, 1300), radius=30, fill='#302060')
+    assert render._centre_feature(feature, 300, 780) is True
