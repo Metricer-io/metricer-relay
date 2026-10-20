@@ -43,6 +43,23 @@ def test_private_allowance_cannot_be_evaded_by_new_task(policy_fixture):
     d._mark('launched','task_'+'b'*20,str(time.time()))
     assert 'allowance used' in d.allowance_problem(pol)
 
+
+def test_production_policy_retains_identity_and_markers_without_scan_or_expiry(policy_fixture, monkeypatch):
+    cfg,p,path,box=policy_fixture
+    p.update(version=2,expires_at=None,max_runs_total=None,max_runs_per_day=None)
+    path.write_text(json.dumps(p))
+    pol=dispatch.load_policy(path,now=10**12)
+    d=Dispatcher(cfg,readiness=lambda:[])
+    marker='task_'+'a'*20
+    d._mark('launched',marker,'100')
+    def forbidden_scan():raise AssertionError('unbounded admission must not scan all history')
+    monkeypatch.setattr(d,'_launches',forbidden_scan)
+    assert d.allowance_problem(pol) is None
+    assert (box/'state/launched'/marker).read_text()=='100'
+    assert pol.caller==p['caller'] and pol.context_ids('jp')==['jp.instruction','jp.facts']
+    p['roles']['jp']['context'][1]['type']='personal_fact';path.write_text(json.dumps(p))
+    with pytest.raises(ValueError,match='personal facts'):dispatch.load_policy(path)
+
 @pytest.mark.parametrize('bad',('expired','personal','oversize','unapproved'))
 def test_policy_refuses_unsafe_context_or_expiry(policy_fixture,bad):
     cfg,p,path,_=policy_fixture

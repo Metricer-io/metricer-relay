@@ -55,13 +55,13 @@ class Dispatcher:
         return out
 
     def allowance_problem(self, pol: dispatch.Policy) -> str | None:
+        from .usage_policy import allowance_problem, has_run_cap
+        if not has_run_cap(pol.raw):
+            return None  # Still retain every launch/spent marker; do not scan unbounded history.
         runs = self._launches()
         today = time.strftime("%Y-%m-%d", time.gmtime(self.now()))
-        if len(runs) >= pol.raw["max_runs_total"]:
-            return f"run allowance used ({len(runs)} of {pol.raw['max_runs_total']})"
-        if sum(1 for t in runs if t == float("inf") or time.strftime("%Y-%m-%d", time.gmtime(t)) == today) >= pol.raw["max_runs_per_day"]:
-            return f"daily run allowance used ({pol.raw['max_runs_per_day']} per UTC day)"
-        return None
+        used_today = sum(1 for t in runs if t == float("inf") or time.strftime("%Y-%m-%d", time.gmtime(t)) == today)
+        return allowance_problem(pol.raw, len(runs), used_today)
 
     def check_request(self, tid: str, pol: dispatch.Policy) -> tuple[dict, str]:
         inbox = self.box / "inbox"

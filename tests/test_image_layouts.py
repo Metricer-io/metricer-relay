@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -177,7 +178,8 @@ def test_missing_or_changed_layout_font_fails_before_drawing(tmp_path):
 
 # Dispatcher (no provider: the image turn is replaced by a fixed synthetic background)
 
-def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monkeypatch):
+@pytest.mark.parametrize('policy_version', [1, 2])
+def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monkeypatch, policy_version):
     registry = private_assets()
     from metricer_relay import dispatch
     from metricer_relay.images import dispatcher as module
@@ -203,6 +205,12 @@ def test_dispatcher_renders_labelled_layout_and_reports_all_text(tmp_path, monke
               'state_dir': str(tmp_path / 'state'),
               'provider_sha256': hashlib.sha256(Path(module.provider.__file__).read_bytes()).hexdigest(),
               'renderer_sha256': hashlib.sha256(Path(render.__file__).read_bytes()).hexdigest()}
+    if policy_version == 2:
+        policy.update(version=2, expires_at=None, max_runs_total=None, max_runs_per_day=None)
+        # Old launch markers remain audit evidence; they must not block continuous operation.
+        (tmp_path / 'state/launched').mkdir()
+        for i in range(4):
+            (tmp_path / 'state/launched' / ('task_' + f'{i:020x}')).write_text(str(time.time()))
     pp = tmp_path / 'policy.json'; pp.write_text(json.dumps(policy)); pp.chmod(0o600)
     q = jobs.ImageJobs(SimpleNamespace(cfg=SimpleNamespace(data_dir=tmp_path)), pp)
     design = GaryDesign.model_validate({'status': 'draft', 'objective': 'Synthetic', 'approved_source_references': ['synthetic'],

@@ -69,6 +69,17 @@ def test_missing_assets_and_expired_allowance_refuse(image_queue,monkeypatch):
     p['expires_at']=1;pp.write_text(json.dumps(p))
     with pytest.raises(ValueError,match='expired'):submit(q)
 
+
+def test_production_image_policy_keeps_once_only_and_owner_checks(image_queue):
+    q,pp,p,_=image_queue
+    p.update(version=2,expires_at=None,max_runs_total=None,max_runs_per_day=None)
+    pp.write_text(json.dumps(p))
+    r=submit(q)
+    with pytest.raises(ValueError,match='enabled'):submit(q,caller='oauth:someone-else')
+    q.start(image_id=r['image_id'],manifest_hash=r['manifest_hash'],caller=p['caller'])
+    with pytest.raises(ValueError,match='already started'):
+        q.start(image_id=r['image_id'],manifest_hash=r['manifest_hash'],caller=p['caller'])
+
 def test_dispatch_readiness_uses_actual_helper_prefix(monkeypatch):
     from metricer_relay import dispatch
     from metricer_relay.content_dispatcher import Dispatcher
