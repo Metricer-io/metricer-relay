@@ -56,6 +56,7 @@ def test_visual_compositor_uses_only_art_regions_and_registered_text(tmp_path,ar
     raw=io.BytesIO();source.save(raw,format='PNG')
     meta=render.render(raw.getvalue(),slide,assets,tmp_path/'visual.png')
     assert meta['selected_text']==render.rendered_text(slide) and not meta['fallback_glyphs']
+    assert meta['visual']['connectors']==(len(slide['visual']['items'])-1 if arrangement=='flow' else 0)
     assert meta['mascot_alpha']=='transparent' and not meta['review_warnings']
     assert meta['fonts_used']['asset.font.sinar-bold']==assets.entries['asset.font.sinar-bold']['sha256']
     assert meta['sha256']==hashlib.sha256((tmp_path/'visual.png').read_bytes()).hexdigest()
@@ -98,3 +99,12 @@ def test_visual_item_does_not_accept_blank_selected_labels():
     slide=illustrated()
     slide['visual']['items'][0]['label']='   '
     with pytest.raises(ValidationError):DesignSlide.model_validate(slide)
+
+
+def test_selected_unlabelled_artwork_has_no_invented_text(tmp_path):
+    slide=illustrated('single');slide['visual']['items'][0].update(label='',caption='')
+    assert DesignSlide.model_validate(slide).visual.items[0].label==''
+    meta=render.render(png(),slide,render.Assets.load(private_assets()),tmp_path/'unlabelled.png')
+    assert meta['selected_text']['visual_labels']==[''] and meta['selected_text']['visual_captions']==['']
+    assert not any(r['block'].startswith('visual_') for r in meta['text_runs'])
+    assert meta['visual']['connectors']==0

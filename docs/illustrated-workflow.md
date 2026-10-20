@@ -39,7 +39,7 @@ instead of expecting the old schema hash. MCP tool names/parameters stay the sam
 Allowed arrangements: single (1 item), comparison (2), flow (3 or 4) and grid
 (4 items in 2x2 cards). Labels and captions are exact selected copy, not permission
 to invent extra claims. Missing labels go into Gary's missing inputs. An absent
-caption is an empty string. Art directions describe concepts without lettering,
+label or caption is an empty string; unlabelled artwork does not require invented copy. Art directions describe concepts without lettering,
 company logos, performance claims or fabricated customer proof.
 
 All labels/captions join heading, description and CTA in the frozen image preview,
