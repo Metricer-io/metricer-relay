@@ -122,6 +122,11 @@ class RelayConfig:
     http_port: int = 8765
     oauth: OAuthSettings | None = None
     claude_handoff_dir: Path | None = None  # root-owned operator mailbox; no real worker in HTTP service
+    # [dispatch]: bounded real-text route for the content roles (dispatch.py). The endpoint (worker =
+    # "fake") only posts requests; the private dispatcher (worker = "codex", no HTTP/OAuth) runs them.
+    content_dispatch_dir: Path | None = None
+    content_policy: Path | None = None
+    image_policy: Path | None = None
     limits: Limits = field(default_factory=Limits)
 
     def __post_init__(self) -> None:
@@ -170,6 +175,16 @@ class RelayConfig:
                     or self.worker != "fake" or self.claude_backend != "off" or not self.claude_model
                     or self.limits.timeout_s > 300):
                 raise ConfigError("Claude handoff needs Linux isolation, fake/off backends, a pinned model, absolute mailbox and timeout <= 300")
+        if (self.content_dispatch_dir is None) != (self.content_policy is None):
+            raise ConfigError("[dispatch] needs both mailbox and policy")
+        if self.content_dispatch_dir is not None:
+            if (not self.content_dispatch_dir.is_absolute() or not self.content_policy.is_absolute()
+                    or self.isolation != "linux-container" or self.limits.timeout_s > 300 or self.limits.max_active_jobs != 1):
+                raise ConfigError("[dispatch] needs absolute paths, Linux isolation, one job at a time and timeout <= 300")
+            if self.worker == "codex" and (self.oauth is not None or not self.codex_model or self.claude_backend != "off"):
+                raise ConfigError("the private content dispatcher has no OAuth/HTTP route, a pinned Codex model and Claude off")
+        if self.image_policy is not None and (not self.image_policy.is_absolute() or self.isolation != "linux-container"):
+            raise ConfigError("[images] requires an absolute root-owned policy and Linux-container isolation")
         if self.oauth is not None and (self.worker != "fake" or self.claude_backend != "off"):
             # The OAuth endpoint is for the Grokbot integration test: fake worker only.
             raise ConfigError("[oauth] is allowed only with worker = 'fake' and [claude] backend = 'off'")
@@ -218,6 +233,7 @@ def load_config(path: Path) -> RelayConfig:
     iso = raw.get("isolation", {})
     http = raw.get("http", {})
     oauth = raw.get("oauth", {})
+    dispatch = raw.get("dispatch", {})
     data_dir = p("data_dir", relay)
     context_root = p("context_root", relay)
     if data_dir is None or context_root is None:
@@ -246,6 +262,9 @@ def load_config(path: Path) -> RelayConfig:
         http_port=int(http.get("port", 8765)),
         oauth=_oauth(oauth, p) if oauth.get("enabled") else None,
         claude_handoff_dir=p("claude_handoff_dir", relay),
+        content_dispatch_dir=p("mailbox", dispatch),
+        content_policy=p("policy", dispatch),
+        image_policy=p("policy", raw.get("images", {})),
     )
 
 

@@ -2,7 +2,8 @@
 
 prepare creates an unarmed review pack and a private worker task; run arms one
 approval, waits for Tim's start, consumes it, runs the private worker once, and
-publishes a bounded result. Existing real-smoke locks are never changed.
+publishes a bounded result. A real run also needs the Claude fake validation to match this
+deployment and claims a global one-time lock. Existing real-smoke locks are never changed.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pwd
 import threading
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -29,6 +31,11 @@ PYTHON = "/opt/metricer-relay/venv/bin/python"
 MAIN_CONFIG = Path("/srv/metricer-relay/relay.claude.toml")
 IT_CONFIG = Path("/srv/metricer-relay-it/relay.it.toml")
 COMMON = Path("/opt/metricer-relay/app/deploy/vps/common.sh")
+# Root-owned checkpoint folder shared with the real-smoke locks. This module only ever creates its
+# own one-time lock there; checkpoint3-real-run.started and checkpoint3-claude-real-run.started
+# are never created, changed or removed here.
+CKPT_DIR = Path("/var/lib/metricer-relay/checkpoints")
+LIVE_HANDOFF_LOCK = "checkpoint3-grokbot-claude-handoff.started"
 
 
 def packet(path: Path, value: dict) -> None:
@@ -127,6 +134,35 @@ def check_deployment(a):
         raise ValueError("deployment changed; prepare a new task and review")
 
 
+def require_claude_validation() -> None:
+    """The Claude fake-validation record must match this exact deployment (the same root-owned
+    record and fingerprint check that real-smoke.sh uses). Static command; no client strings."""
+    r = subprocess.run(["/bin/bash", "-c", f'set -e; source {COMMON}; require_checkpoint2 "$CKPT2_CLAUDE"'],
+                       capture_output=True, text=True, env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+    if r.returncode != 0:
+        detail = " ".join((r.stderr or r.stdout).split())[-300:]
+        raise ValueError(f"Claude fake validation does not match this deployment; run validate-fake.sh claude first ({detail})")
+
+
+def live_handoff_used() -> bool:
+    return os.path.lexists(CKPT_DIR / LIVE_HANDOFF_LOCK)
+
+
+def claim_live_handoff(tid: str, approval_sha: str) -> None:
+    """Global one-time lock: at most one real Grokbot-to-Claude handoff ever, whatever was prepared."""
+    st = CKPT_DIR.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != handoff.OWNER_UID or st.st_mode & 0o022:
+        raise ValueError(f"{CKPT_DIR} must be a root-owned folder not writable by others")
+    try:
+        fd = os.open(CKPT_DIR / LIVE_HANDOFF_LOCK, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+    except FileExistsError:
+        raise ValueError("the one live Grokbot-to-Claude handoff has already been used; no second run") from None
+    with os.fdopen(fd, "w") as f:
+        f.write(f"task={tid}\napproval_sha256={approval_sha}\nstarted_at={time.time()}\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
 def consume(d: Path):
     # Global gate is held by run(); O_EXCL permanently spends this approval even on failure.
     fd = os.open(d / "spent", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
@@ -160,6 +196,9 @@ def run(cfg, tid, expected_sha, approve_real):
         raise ValueError("real run requires --approve-one-real-run after Jame's explicit approval")
     check_deployment(a)
     if a["mode"] == "claude":
+        if live_handoff_used():
+            raise ValueError("the one live Grokbot-to-Claude handoff has already been used; no second run")
+        require_claude_validation()
         status = child_json("child-check", d / "approval.json")
         if not status.get("subscription_login"):
             raise ValueError("Claude subscription login not confirmed; no API billing fallback")
@@ -182,6 +221,9 @@ def run(cfg, tid, expected_sha, approve_real):
                 or job["state"] not in ("starting", "running")):
             raise ValueError("no matching active request before expiry; no worker launched")
         check_deployment(a)
+        if a["mode"] == "claude":
+            require_claude_validation()
+            claim_live_handoff(tid, expected_sha)  # before launch; spent even if the run then fails
         consume(d)
         proc = None
         # Ctrl-C/service termination must also clean up the private worker container.

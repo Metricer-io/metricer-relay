@@ -1,0 +1,65 @@
+[package]
+id = "content-synthetic-fixture"
+version = "1"
+synthetic = true
+status = "draft"
+
+[[context]]
+id = "jp.instruction.synthetic"
+path = "jp-instruction.md"
+type = "instruction"
+roles = ["jp"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "e559d8a10a2e8d6dae499d8b6b97aa63200320958930ba2ca358ef0cbfa197ba"
+approval = "synthetic"
+
+[[context]]
+id = "jp.business_fact.synthetic"
+path = "jp-business_fact.md"
+type = "business_fact"
+roles = ["jp"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "e263c8d327b5e0f12d82264198ea14b477942e823c2987e7d33bad6e8b2786f0"
+approval = "synthetic"
+
+[[context]]
+id = "garyvee.instruction.synthetic"
+path = "garyvee-instruction.md"
+type = "instruction"
+roles = ["garyvee"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "10a46f5e864e62b2541da3ba28f41f14b445c1e2e4b0633a3be1d5328b60bdcc"
+approval = "synthetic"
+
+[[context]]
+id = "garyvee.business_fact.synthetic"
+path = "garyvee-business_fact.md"
+type = "business_fact"
+roles = ["garyvee"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "e263c8d327b5e0f12d82264198ea14b477942e823c2987e7d33bad6e8b2786f0"
+approval = "synthetic"
+
+[[context]]
+id = "jame-preneur.instruction.synthetic"
+path = "jame-preneur-instruction.md"
+type = "instruction"
+roles = ["jame-preneur"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "5c401bb23dc1a5493d042cb8aa6c2655e15c395b6fb0bab11fadbf705976dae4"
+approval = "synthetic"
+
+[[context]]
+id = "jame-preneur.personal_fact.synthetic"
+path = "jame-preneur-personal_fact.md"
+type = "personal_fact"
+roles = ["jame-preneur"]
+source = "metricer-relay synthetic fixture"
+version = "1"
+sha256 = "e263c8d327b5e0f12d82264198ea14b477942e823c2987e7d33bad6e8b2786f0"
+approval = "synthetic"

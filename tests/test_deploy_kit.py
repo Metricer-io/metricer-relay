@@ -137,7 +137,7 @@ def test_install_renders_worker_conf_without_placeholders(tmp_path):
     script = f'''set -euo pipefail
 die() {{ echo "STOPPED: $*" >&2; exit 1; }}
 APP={KIT.parents[1]}; ETC={tmp_path}; CODEX_ID=sha256:{"c" * 64}; FAKE_ID=sha256:{"f" * 64}
-CLAUDE_ID=sha256:{"d" * 64}; CLAUDE_FAKE_ID=sha256:{"e" * 64}
+CLAUDE_ID=sha256:{"d" * 64}; CLAUDE_FAKE_ID=sha256:{"e" * 64}; EGRESS_PROXY_ID=sha256:{"b" * 64}; CODEX_IMAGE_ID=sha256:{"a" * 64}
 {snippet}
 echo rendered-ok'''
     r = subprocess.run(["/bin/bash", "-c", script], capture_output=True, text=True)
@@ -147,6 +147,7 @@ echo rendered-ok'''
     assert "RUN_UID=997" in body and f"IMAGE_CODEX_ID=sha256:{'c' * 64}" in body
     assert "IT_UID=996" in body and "IT_GID=980" in body
     assert f"IMAGE_CLAUDE_ID=sha256:{'d' * 64}" in body and f"IMAGE_CLAUDE_FAKE_ID=sha256:{'e' * 64}" in body
+    assert f"IMAGE_EGRESS_PROXY_ID=sha256:{'b' * 64}" in body and "EGRESS_MODE=off" in body  # proxy built, not enabled
     assert not any("<" in l for l in body)
     # The real placeholder check still fires on an unfilled value.
     (tmp_path / "bad").write_text("RUN_UID=<uid of relay>\n")

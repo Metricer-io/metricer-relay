@@ -13,7 +13,7 @@ from metricer_relay.server import build_server, new_token_line
 from metricer_relay.service import TaskService
 from conftest import FACTS, INSTR
 
-EXPECTED_TOOLS = {"submit_task", "inspect_context", "start_job", "get_status", "get_result", "cancel_job"}
+EXPECTED_TOOLS = {"submit_task", "inspect_context", "start_job", "get_status", "get_result", "get_full_draft", "cancel_job"}
 
 
 async def full_flow(client: Client, key: str = "mcp-flow-0001") -> dict:

@@ -22,8 +22,8 @@ from .service import RelayError, TaskService
 INSTRUCTIONS = (
     "Metricer Relay. Use only when Jame has explicitly opted a task into Relay. "
     "Flow: submit_task (relay_opt_in=true) -> inspect_context (review the manifest) -> "
-    "start_job with the inspected manifest_hash -> get_status -> get_result. "
-    "Each task runs at most once; nothing is retried. Results are drafts for Russell/Jame review. "
+    "start_job with the inspected manifest_hash -> get_status -> get_result (get_full_draft for the complete draft). "
+    "Each task runs at most once; nothing is retried. Results are drafts for human review. "
     "Tasks and jobs are visible only to the client that submitted them."
 )
 SCOPE = "relay"
@@ -112,10 +112,10 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
     @mcp.tool
     def submit_task(
         relay_opt_in: Annotated[bool, Field(description="Must be true: confirms Jame explicitly opted this task into Relay.")],
-        role_id: Annotated[str, Field(description="Only 'russell' in this version.", max_length=32)],
+        role_id: Annotated[str, Field(description="russell, jp, garyvee (design brief only), or jame-preneur; content roles require codex.", max_length=32)],
         objective: Annotated[str, Field(description="Task objective (a proposed test brief).", max_length=2000)],
         context_ids: Annotated[list[str], Field(description="Registry context ids to include.", max_length=20)],
-        output_contract: Annotated[str, Field(description="Only 'russell_strategy_v1'.", max_length=64)],
+        output_contract: Annotated[str, Field(description="Role contract: russell_strategy_v1, jp_copy_v1, gary_design_brief_v1, or jame_story_v1.", max_length=64)],
         idempotency_key: Annotated[str, Field(description="Caller-chosen key; resubmitting the same key returns the same task.", max_length=128)],
         worker: Annotated[str, Field(description="codex or claude; Claude requires configured backend or operator-approved handoff.", max_length=32)] = "codex",
     ) -> dict:
@@ -150,11 +150,50 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         return guarded(svc().get_result, job_id, _caller())
 
     @mcp.tool
+    def get_full_draft(job_id: Annotated[str, Field(max_length=64)],
+                       offset: Annotated[int, Field(ge=0, le=1_000_000, description="Character offset; use next_offset from the previous page.")] = 0) -> dict:
+        """The complete validated draft for your own succeeded job, in pages of up to 12,000 characters.
+        Join pages in order and check the sha256 (UTF-8 bytes) before using the draft. Drafts still need review."""
+        return guarded(svc().get_full_draft, job_id, _caller(), offset)
+
+    @mcp.tool
     async def cancel_job(job_id: Annotated[str, Field(max_length=64)]) -> dict:
         """Terminate the worker process group; partial output is preserved."""
         try:
             return await svc().cancel_job(job_id, _caller())
         except RelayError as e:
             raise ToolError(str(e)) from None
+
+    if cfg.image_policy is not None:
+        def images():
+            from .images.jobs import ImageJobs
+            return ImageJobs(svc(), cfg.image_policy)
+
+        def image_guard(fn, **kw):
+            try:
+                return fn(**kw)
+            except (ValueError, OSError, KeyError):
+                raise ToolError("Image request refused; verify ownership, reviewed manifest and available original assets.") from None
+
+        @mcp.tool
+        def submit_image_request(design_job_id: str, slide_index: int, idempotency_key: str, relay_opt_in: bool) -> dict:
+            """Prepare one draft image from your successful GaryVee design job. No generation yet. Zero-based slide_index."""
+            return image_guard(images().submit, caller=_caller(), design_job_id=design_job_id, slide_index=slide_index,
+                               idempotency_key=idempotency_key, relay_opt_in=relay_opt_in)
+
+        @mcp.tool
+        def start_image_request(image_id: str, manifest_hash: str) -> dict:
+            """Queue the inspected image once. Uses the included subscription only; never retries or publishes."""
+            return image_guard(images().start, image_id=image_id, manifest_hash=manifest_hash, caller=_caller())
+
+        @mcp.tool
+        def get_image_result(image_id: str):
+            """Your draft image and usage, or pending/failed. Never accepts file paths or URLs."""
+            from fastmcp.utilities.types import Image
+            metadata, raw = image_guard(images().result, image_id=image_id, caller=_caller())
+            if raw is None:
+                return metadata
+            import json
+            return [json.dumps(metadata, ensure_ascii=False), Image(data=raw, format="png")]
 
     return mcp

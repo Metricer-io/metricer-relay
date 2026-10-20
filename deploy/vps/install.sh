@@ -52,6 +52,7 @@ python3 -c 'import ensurepip' 2>/dev/null || { apt-get update -q && apt-get inst
 "$PY" -m pip install -q --disable-pip-version-check -r "$APP/requirements.lock"
 "$PY" -m pip install -q --disable-pip-version-check --no-deps --no-build-isolation "$APP" 2>/dev/null \
   || "$PY" -m pip install -q --disable-pip-version-check --no-deps "$APP"
+"$PY" -m pip install -q --disable-pip-version-check -r "$APP/requirements-image.lock"
 "$PY" -c 'import metricer_relay, fastmcp; print("metricer_relay ok, fastmcp", fastmcp.__version__)'
 
 log "4. worker images (pinned base, verified Codex and Claude Code)"
@@ -59,12 +60,17 @@ docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target codex -t metrice
 docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target fake -t metricer-relay-worker:fake "$APP"
 docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target claude -t metricer-relay-worker:claude-2.1.303 "$APP"
 docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target claude-fake -t metricer-relay-worker:claude-fake "$APP"
+docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target egress-proxy -t metricer-relay-worker:egress-proxy "$APP"
 CODEX_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:codex-0.162.0-alpha.17.2)
 FAKE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:fake)
 CLAUDE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:claude-2.1.303)
 CLAUDE_FAKE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:claude-fake)
+EGRESS_PROXY_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:egress-proxy)
 echo "codex image $CODEX_ID"; echo "fake image  $FAKE_ID"
-echo "claude image $CLAUDE_ID"; echo "claude-fake image $CLAUDE_FAKE_ID"
+echo "claude image $CLAUDE_ID"; echo "claude-fake image $CLAUDE_FAKE_ID"; echo "egress-proxy image $EGRESS_PROXY_ID"
+
+docker build -q -f "$APP/deploy/vps/Dockerfile.worker" --target codex-image -t metricer-relay-worker:codex-image "$APP"
+CODEX_IMAGE_ID=$(docker image inspect -f '{{.Id}}' metricer-relay-worker:codex-image)
 
 log "5. worker network"
 docker network inspect relay-worker >/dev/null 2>&1 || docker network create --driver bridge --subnet "$SUBNET" \
@@ -73,6 +79,8 @@ docker network inspect relay-worker >/dev/null 2>&1 || docker network create --d
 log "6. helper config and firewall config"
 sed -e "s/^IMAGE_CODEX_ID=.*/IMAGE_CODEX_ID=$CODEX_ID/" -e "s/^IMAGE_FAKE_ID=.*/IMAGE_FAKE_ID=$FAKE_ID/" \
     -e "s/^IMAGE_CLAUDE_ID=.*/IMAGE_CLAUDE_ID=$CLAUDE_ID/" -e "s/^IMAGE_CLAUDE_FAKE_ID=.*/IMAGE_CLAUDE_FAKE_ID=$CLAUDE_FAKE_ID/" \
+    -e "s/^IMAGE_EGRESS_PROXY_ID=.*/IMAGE_EGRESS_PROXY_ID=$EGRESS_PROXY_ID/" \
+    -e "s/^IMAGE_CODEX_IMAGE_ID=.*/IMAGE_CODEX_IMAGE_ID=$CODEX_IMAGE_ID/" \
     -e "s/^RUN_UID=.*/RUN_UID=$(id -u relay)/" -e "s/^RUN_GID=.*/RUN_GID=$(id -g relay)/" \
     -e "s/^IT_UID=.*/IT_UID=$(id -u relay-it)/" -e "s/^IT_GID=.*/IT_GID=$(id -g relay-it)/" \
     "$APP/deploy/vps/worker.conf.example" > "$ETC/worker.conf.new"

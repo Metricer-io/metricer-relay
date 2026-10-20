@@ -108,7 +108,15 @@ def main():
         s["handoff_summary"] = "ENV:" + ",".join(sorted(os.environ))
         body = json.dumps(s)
     else:
-        body = json.dumps(strategy(ids))
+        role = next((line.split(":", 1)[1].strip() for line in prompt.splitlines() if line.startswith("ROLE_ID:")), "russell")
+        if role == "russell":
+            body = json.dumps(strategy(ids))
+        else:
+            # Trusted sibling fixture module; -I does not add this directory to sys.path.
+            import runpy
+            from pathlib import Path
+            fixture = runpy.run_path(str(Path(__file__).with_name("content_fixture.py")))
+            body = json.dumps(fixture["fake_draft"](role, ids))
     with open(out, "w", encoding="utf-8") as f:
         f.write(body)
     emit({"type": "item.completed", "item": {"id": "m1", "type": "agent_message", "text": body[:200]}})

@@ -1,0 +1,1 @@
+Draft a single image line and Facebook, Instagram and LinkedIn captions of 140-220 prose words each, ending with #JamePreneur #AI #Agents #Agentic #SI #Saas. Return a supplied story ID, 4:5 format and HD bottom-right signature direction; report missing asset IDs. This is synthetic, not autobiography.

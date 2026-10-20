@@ -4,6 +4,7 @@
 #   docker build -f deploy/vps/Dockerfile.worker --target fake  -t metricer-relay-worker:fake .
 #   docker build -f deploy/vps/Dockerfile.worker --target claude -t metricer-relay-worker:claude-2.1.303 .
 #   docker build -f deploy/vps/Dockerfile.worker --target claude-fake -t metricer-relay-worker:claude-fake .
+#   docker build -f deploy/vps/Dockerfile.worker --target egress-proxy -t metricer-relay-worker:egress-proxy .
 # Everything is pinned: the base image by digest, Codex and Claude Code by version and SHA-256.
 # The codex and fake stages are unchanged by the Claude stages (same layers, same image ids).
 # TLS: the image's own ca-certificates bundle is used; nothing from the host is mounted.
@@ -35,7 +36,7 @@ FROM codex AS fake
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
-COPY src/metricer_relay/workers/fake_codex.py /opt/relay-fake/fake_codex.py
+COPY src/metricer_relay/workers/fake_codex.py src/metricer_relay/workers/content_fixture.py /opt/relay-fake/
 USER 65534:65534
 
 # --- Claude Code worker (own family: own image, own dedicated login at /claude-home) ---------------
@@ -66,3 +67,25 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
 COPY src/metricer_relay/workers/fake_claude.py /opt/relay-fake/fake_claude.py
 USER 65534:65534
+
+# --- Provider-only egress proxy (one container per family; see relay-worker-run egress) ------------
+# Standard-library Python only. Holds no credentials and never sees inside TLS.
+FROM ${BASE} AS egress-proxy
+LABEL metricer-relay.worker-image="1"
+RUN apt-get update && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY src/metricer_relay/workers/egress_proxy.py /opt/relay-egress/egress_proxy.py
+USER 65534:65534
+ENTRYPOINT ["python3", "-I", "/opt/relay-egress/egress_proxy.py"]
+
+# Image lane alone enables the built-in image runtime. Text workers stay tool-free.
+FROM fetch AS fetch-image-runtime
+ARG CODEX_VERSION=0.162.0-alpha.17.2
+ARG CODE_MODE_SHA256=a6c8af2ae10e08f6190c1b3cd7f1673c8a9524e9140ee7389b4900e74961d3d6
+RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/code-mode.tgz \
+      "https://github.com/openai/codex/releases/download/rust-v${CODEX_VERSION}/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz" \
+ && echo "${CODE_MODE_SHA256}  /tmp/code-mode.tgz" | sha256sum -c - \
+ && mkdir /tmp/code-mode && tar -xzf /tmp/code-mode.tgz -C /tmp/code-mode \
+ && install -m 0755 /tmp/code-mode/codex-code-mode-host-x86_64-unknown-linux-musl /usr/local/bin/codex-code-mode-host
+FROM codex AS codex-image
+COPY --from=fetch-image-runtime /usr/local/bin/codex-code-mode-host /usr/local/bin/codex-code-mode-host

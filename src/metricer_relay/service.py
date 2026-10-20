@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -17,9 +18,10 @@ import time
 from pathlib import Path
 
 from . import snapshot as snap_mod
-from . import handoff
+from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
+from .content import ROLE_CONTRACTS
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
@@ -29,6 +31,8 @@ from .workers.process import run_process
 IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 NOT_FOUND_TASK = "unknown task_id for this caller (tasks are visible only to their owner)"
 NOT_FOUND_JOB = "unknown job_id for this caller (jobs are visible only to their owner)"
+# get_full_draft returns the validated draft in pages of this many characters, so each response stays bounded.
+FULL_DRAFT_PAGE_CHARS = 12_000
 
 
 class RelayError(ValueError):
@@ -65,14 +69,17 @@ class TaskService:
                     context_ids: list[str], output_contract: str, idempotency_key: str, caller: str) -> dict:
         if relay_opt_in is not True:
             raise RelayError("relay_opt_in must be true: Relay runs only for tasks explicitly opted in")
-        if role_id != "russell":
-            raise RelayError("only role_id='russell' is supported in this version")
+        expected_contract = {"russell": CONTRACT_ID, **ROLE_CONTRACTS}.get(role_id)
+        if expected_contract is None:
+            raise RelayError("unsupported role_id")
+        if role_id != "russell" and worker != "codex":
+            raise RelayError("content roles currently require worker='codex'; Claude handoff stays Russell-only")
         if worker not in ("codex", "claude"):
             raise RelayError("worker must be 'codex' or 'claude'")
         if worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
             raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
-        if output_contract != CONTRACT_ID:
-            raise RelayError(f"output_contract must be {CONTRACT_ID!r}")
+        if output_contract != expected_contract:
+            raise RelayError(f"output_contract must be {expected_contract!r} for this role")
         objective = objective.strip()
         if not objective or len(objective) > self.cfg.limits.max_objective_chars:
             raise RelayError(f"objective must be 1-{self.cfg.limits.max_objective_chars} characters")
@@ -80,14 +87,23 @@ class TaskService:
             raise RelayError("idempotency_key must be 8-128 characters of letters, digits, '.', '_', ':' or '-'")
         if not context_ids or len(context_ids) > 20 or len(set(context_ids)) != len(context_ids):
             raise RelayError("context_ids must be 1-20 distinct ids")
-        try:
-            reg = load_registry(self.cfg.context_root)
-            for cid in context_ids:
-                reg.get(cid, role_id)
-        except (RegistryError, ContextRejected) as e:
-            raise RelayError(str(e)) from None
         fields = {"role_id": role_id, "worker": worker, "objective": objective,
                   "context_ids": list(context_ids), "output_contract": output_contract, "caller": caller}
+        try:
+            pol = dispatch.match(self.cfg, fields)
+        except (OSError, ValueError) as e:
+            raise RelayError(f"content dispatch policy unavailable: {e}"[:500]) from None
+        if pol is not None:  # reviewed real files live only on the private side; the policy names them
+            problems = dispatch.task_problems(pol, fields)
+            if problems:
+                raise RelayError("; ".join(problems))
+        else:
+            try:
+                reg = load_registry(self.cfg.context_root)
+                for cid in context_ids:
+                    reg.get(cid, role_id)
+            except (RegistryError, ContextRejected) as e:
+                raise RelayError(str(e)) from None
         if handoff.is_handoff(self.cfg, fields):
             try:
                 handoff.validate_task(fields)
@@ -113,6 +129,14 @@ class TaskService:
 
     # --- inspect -----------------------------------------------------------
     def _snapshot(self, task: dict) -> snap_mod.Snapshot:
+        try:
+            pol = dispatch.match(self.cfg, task)
+        except (OSError, ValueError) as e:
+            raise RelayError(f"content dispatch policy unavailable: {e}"[:500]) from None
+        if pol is not None:
+            m = dispatch.manifest(self.cfg, pol, task)
+            return snap_mod.Snapshot(manifest=m, manifest_hash=snap_mod.sha256(snap_mod.canonical(m)), prompt="",
+                                     blocked=m["blocked"], profile=json.dumps({"dispatch_policy_sha256": pol.sha256}))
         if handoff.is_handoff(self.cfg, task):
             profile = handoff.policy(self.cfg)
             s = snap_mod.build_snapshot(self.cfg, task, ["operator-mediated-claude"], profile)
@@ -174,6 +198,7 @@ class TaskService:
                 except (OSError, ValueError, KeyError):
                     raise RelayError("operator approval is missing, expired, consumed or does not match; nothing was launched") from None
             ws = self.workspace(task_id)
+            routed = dispatch.match(self.cfg, task) is not None
             try:
                 job = self.store.claim_job(task_id=task_id, manifest_hash=manifest_hash, caller=caller,
                                            workspace=self._rel(ws), max_active=self.cfg.limits.max_active_jobs)
@@ -188,6 +213,12 @@ class TaskService:
             except OSError:
                 self.store.finish_job(job["id"], "failed", error="could not prepare the task workspace")
                 raise RelayError("could not prepare the task workspace") from None
+            if routed:
+                try:
+                    dispatch.submit_request(self.cfg, task, manifest_hash, job["id"])
+                except (OSError, ValueError) as e:
+                    self.store.finish_job(job["id"], "failed", error="could not hand the request to the dispatcher")
+                    raise RelayError(f"could not hand the request to the dispatcher ({type(e).__name__}); nothing was launched") from None
             cancel = asyncio.Event()
             self._cancel[job["id"]] = cancel
             self._runs[job["id"]] = asyncio.create_task(self._run(job["id"], task, s, ws, cancel))
@@ -196,6 +227,9 @@ class TaskService:
     async def _run(self, job_id: str, task: dict, s: snap_mod.Snapshot, ws: Path, cancel: asyncio.Event) -> None:
         if handoff.is_handoff(self.cfg, task):
             await handoff.receive(self, job_id, task, s, ws, cancel)
+            return
+        if s.profile.startswith('{"dispatch_policy_sha256"'):
+            await dispatch.receive(self, job_id, task, s, ws, cancel)
             return
         lim = self.cfg.limits
         argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"])
@@ -253,14 +287,18 @@ class TaskService:
             allowed = [c["id"] for c in s.manifest["contexts"]
                        if "rejected" not in c and c["type"] != "draft" and c["approval"] != "unreviewed"]
             try:
-                out = validate_output(raw, allowed, lim.max_output_bytes)
+                out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"])
             except ContractViolation as e:
                 self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
                 return
             strategy_path = ws / "out" / "strategy.json"
-            strategy_path.write_text(out.model_dump_json(indent=2), encoding="utf-8")
+            draft = out.model_dump_json(indent=2).encode("utf-8")
+            strategy_path.write_bytes(draft)
+            # The hash of the validated draft: get_full_draft returns the file only while it still matches.
             self.store.finish_job(job_id, "succeeded", result={"artifacts": self._artifacts(ws), "notes": notes,
-                                                               "thread_id": oc.run_id, "model": oc.model, "summary": _summary(out, lim.max_summary_chars)},
+                                                               "thread_id": oc.run_id, "model": oc.model, "summary": _summary(out, lim.max_summary_chars),
+                                                               "full_draft_sha256": hashlib.sha256(draft).hexdigest(),
+                                                               "full_draft_chars": len(draft.decode("utf-8"))},
                                   **base)
         except Exception as e:  # never leave a job silently "running"
             self.store.finish_job(job_id, "failed", error=f"relay error: {type(e).__name__}")
@@ -307,6 +345,36 @@ class TaskService:
                 "usage": j["usage"] if j["usage"] is not None else "unknown",
                 "review_status": "draft, pending Russell/Jame review" if j["state"] == "succeeded" else None}
 
+    def get_full_draft(self, job_id: str, caller: str, offset: int = 0) -> dict:
+        """The complete validated draft of the caller's own succeeded job, one bounded page at a time.
+        No path is accepted: only the job's out/strategy.json, and only while it matches the hash
+        recorded when Relay validated it."""
+        j = self._job(job_id, caller)
+        if j["state"] != "succeeded":
+            raise RelayError(f"job is {j['state']}; only a succeeded job has a validated draft")
+        want = (j["result"] or {}).get("full_draft_sha256")
+        if not want:
+            raise RelayError("this job has no recorded full draft")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise RelayError("offset must be a non-negative integer")
+        limit = 4 * self.cfg.limits.max_output_bytes  # validated output plus JSON indentation
+        try:
+            fd = os.open(self.workspace(j["task_id"]) / "out" / "strategy.json", os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            raise RelayError("the full draft is no longer available") from None
+        with os.fdopen(fd, "rb") as f:
+            raw = f.read(limit + 1)
+        if len(raw) > limit or hashlib.sha256(raw).hexdigest() != want:
+            raise RelayError("the stored draft no longer matches the validated draft; not returned")
+        text = raw.decode("utf-8")
+        if offset > len(text) or (offset == len(text) and text):
+            raise RelayError(f"offset is past the end of the draft ({len(text)} characters)")
+        chunk = text[offset:offset + FULL_DRAFT_PAGE_CHARS]
+        end = offset + len(chunk)
+        return {"job_id": j["id"], "task_id": j["task_id"], "sha256": want, "total_chars": len(text),
+                "offset": offset, "next_offset": end if end < len(text) else None, "complete": end >= len(text),
+                "content": chunk, "review_status": "draft, pending review; not approved for publishing"}
+
     async def cancel_job(self, job_id: str, caller: str) -> dict:
         j = self._job(job_id, caller)
         if j["state"] not in ACTIVE_STATES:
@@ -351,6 +419,20 @@ def _read_bounded(p: Path, n: int) -> bytes:
 
 
 def _summary(out, max_chars: int) -> dict:
+    if not hasattr(out, "page_flow"):
+        full = out.model_dump()
+        encoded = json.dumps(full, ensure_ascii=False)
+        if len(encoded) <= max_chars:
+            return full
+        # The complete validated draft remains in out/strategy.json. Never silently cut copy.
+        summary = {"review_notice": out.review_notice, "truncated": True,
+                   "full_draft_artifact": "out/strategy.json", "full_draft_tool": "get_full_draft", "content_preview": ""}
+        room = max_chars - len(json.dumps(summary, ensure_ascii=False)) - 20
+        # JSON escaping can expand text; bound the final serialised summary, too.
+        summary["content_preview"] = encoded[:max(0, room)]
+        while len(json.dumps(summary, ensure_ascii=False)) > max_chars:
+            summary["content_preview"] = summary["content_preview"][:-100]
+        return summary
     s = {
         "objective": out.objective,
         "page_flow": out.page_flow,

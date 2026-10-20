@@ -18,10 +18,10 @@ def test_opt_in_is_required_and_submit_launches_nothing(make_svc, tmp_path):
     assert not svc.workspace(tid).exists()
 
 
-def test_only_russell_codex_and_the_contract(make_svc):
+def test_role_contract_and_enabled_worker_required(make_svc):
     svc = make_svc()
-    with pytest.raises(RelayError, match="russell"):
-        submit(svc, role_id="jp")
+    with pytest.raises(RelayError, match="output_contract"):
+        submit(svc, role_id="jp")  # JP cannot use Russell's output contract
     with pytest.raises(RelayError, match="not enabled"):
         submit(svc, worker="claude")  # the claude worker is off unless configured
     with pytest.raises(RelayError, match="'codex' or 'claude'"):

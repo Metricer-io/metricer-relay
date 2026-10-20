@@ -1,5 +1,5 @@
 # /etc/metricer-relay/worker.conf (root:root 0644). Read by relay-worker-run; never sourced.
-# Fill the four IMAGE_*_ID values from `docker image inspect --format '{{.Id}}' <tag>` after building.
+# Fill the five IMAGE_*_ID values from `docker image inspect --format '{{.Id}}' <tag>` after building.
 DOCKER=/usr/bin/docker
 DATA_DIR=/srv/metricer-relay/data
 CRED_DIR=/srv/metricer-relay/credentials/codex-home
@@ -33,3 +33,19 @@ IT_SUDO_USER=relay-it
 IT_DATA_DIR=/srv/metricer-relay-it/data
 IT_UID=<uid of relay-it>
 IT_GID=<gid of relay-it>
+# Provider-only egress for real workers (main profile). off: workers use the relay-worker bridge
+# directly (any public HTTPS, the firewall still blocks the host and private ranges). log/enforce:
+# workers sit on an internal network and reach out only through relay-egress-<family> (start it
+# with `relay-worker-run egress up`). log allows every host and records it; enforce allows only the
+# lists below (exact host names, comma separated). The lists are starting points: confirm them in
+# log mode with an approved real run before switching to enforce. The integration profile always
+# runs with no network at all, whatever this says.
+EGRESS_MODE=off
+IMAGE_EGRESS_PROXY=metricer-relay-worker:egress-proxy
+IMAGE_EGRESS_PROXY_ID=sha256:<fill after build>
+EGRESS_ALLOW_CODEX=chatgpt.com
+EGRESS_ALLOW_CLAUDE=api.anthropic.com
+
+# Optional built-in image lane, private dispatcher only; requires EGRESS_MODE=enforce.
+IMAGE_CODEX_IMAGE=metricer-relay-worker:codex-image
+IMAGE_CODEX_IMAGE_ID=<set-by-install>
