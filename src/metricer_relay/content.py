@@ -175,4 +175,3 @@ def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str)
     if "\u2014" in obj.model_dump_json():
         raise ValueError("content output contains an em dash")
     return obj
-
