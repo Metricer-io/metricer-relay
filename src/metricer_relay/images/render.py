@@ -199,6 +199,13 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
 
 STEP_ICONS=('capture','stage','check')
 
+# Metricer slide defaults (Jame, 20 Oct 2026, matching the C-01/C-02 samples): soft lavender waves
+# on near-white, never dark purple. Sinar weights per element; Inter only for glyphs Sinar lacks.
+WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT='#FDFDFE','#F3F1FE','#EDEBFD','#E0DBFD','#FEFEFE'
+WAVE_DEEP_AT=.75
+STEP_WEIGHTS={'heading':'bold','description':'regular','pill':'semibold','step':'bold','cta':'bold'}
+HEADING_INK,HEADING_ACCENT,DESCRIPTION_INK='#07080D','#635BFF','#5D6070'
+
 
 def _icon(draw,kind,cx,cy,r,ink):
     """Simple conceptual icons drawn at 2x; never product UI or evidence of results."""
@@ -229,6 +236,46 @@ def _centre_feature(canvas, a, b):
         l=sum(px[x,y] for x in range(A-6,A))/6;r=sum(px[x,y] for x in range(B,B+6))/6
         devs.append(max(abs(px[x,y]-(l+(r-l)*(x-A)/(B-A))) for x in range(A,B)))
     return sorted(devs)[len(devs)//2]>30
+
+
+def _lavender_waves(canvas):
+    """Recolour the generated waves into the light palette: the wave shapes stay, depth is capped.
+
+    Luminance is normalised against the lower half, so the darkest wave maps to the deep band and
+    the lightest ground to near-white. Only the band around 75% down may reach the deep tone, and
+    the foot fades to near-white.
+    """
+    from PIL import Image, ImageChops, ImageFilter
+    W,H=canvas.size
+    lum=canvas.convert('L').filter(ImageFilter.GaussianBlur(2))
+    hist=lum.crop((0,H//2,W,H)).histogram();total=sum(hist)
+    def percentile(p):
+        seen=0
+        for v,c in enumerate(hist):
+            seen+=c
+            if seen>=total*p:return v
+    lo,hi=percentile(.1),percentile(.9)
+    t=lum.point(lambda v:round(255*max(0,min(1,(hi-v)/max(1,hi-lo)))**.5))
+    def cap(y):
+        f=y/(H-1)
+        return (.66+.34*max(0,1-abs(f-WAVE_DEEP_AT)/.1))*min(1,max(0,(1-f)/.08))
+    envelope=Image.new('L',(1,H));envelope.putdata([round(255*cap(y)) for y in range(H)])
+    t=ImageChops.multiply(t,envelope.resize((W,H)))
+    stops=[(0,WAVE_BASE),(.33,WAVE_LIGHT),(.66,WAVE_MAIN),(1,WAVE_DEEP)]
+    rgb=[tuple(int(c[i:i+2],16) for i in (1,3,5)) for _,c in stops]
+    luts=[[],[],[]]
+    for v in range(256):
+        f=v/255;k=max(i for i,(at,_) in enumerate(stops[:-1]) if f>=at)
+        u=(f-stops[k][0])/(stops[k+1][0]-stops[k][0])
+        for ch in range(3):luts[ch].append(round(rgb[k][ch]+(rgb[k+1][ch]-rgb[k][ch])*u))
+    waves=Image.merge('RGB',[t.point(lut) for lut in luts])
+    foot=Image.new('L',(1,H));foot.putdata([round(255*min(1,max(0,(y/(H-1)-.94)/.06))) for y in range(H)])
+    return Image.composite(Image.new('RGB',(W,H),WAVE_FOOT),waves,foot.resize((W,H)))
+
+
+def title_case(text: str) -> str:
+    """Display transform for headings: each word starts with a capital; other letters are kept."""
+    return ' '.join(w[:1].upper()+w[1:] for w in text.split(' '))
 
 
 def compose_steps(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
@@ -271,23 +318,25 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
         band=(a-40,0,b+40,H);soft=canvas.crop(band).filter(ImageFilter.GaussianBlur(16))
         feather=Image.new('L',(b-a+80,H),255);feather.paste(0,(0,0,40,H));feather.paste(0,(b-a+40,0,b-a+80,H))
         canvas.paste(soft,band[:2],feather.filter(ImageFilter.GaussianBlur(14)))
+    canvas=_lavender_waves(canvas)
     wash=Image.linear_gradient('L').resize((W,H)).point(lambda v:255 if v<121 else max(0,int(255-(v-121)*3.6)))
-    canvas=Image.composite(Image.new('RGB',(W,H),'#FAFAFB'),canvas,wash).convert('RGBA')
-    typography=Type(assets)
+    canvas=Image.composite(Image.new('RGB',(W,H),WAVE_BASE),canvas,wash).convert('RGBA')
+    typography=Type(assets);wt=STEP_WEIGHTS
+    shown=title_case(heading)
     mascot_size=150
     sub_size,sub_lead=40,52
-    description_lines=typography.wrap(description,'regular',sub_size,W-2*M) if description else []
+    description_lines=typography.wrap(description,wt['description'],sub_size,W-2*M) if description else []
     if len(description_lines)>3:raise CompositionError('subheading exceeds three readable lines')
     card_w=(W-2*M-2*40)//3
-    step_lines=[typography.balanced(s,'semibold',32,card_w-40,2) for s in steps]
+    step_lines=[typography.balanced(s,wt['step'],32,card_w-40,2) for s in steps]
     if any(lines is None for lines in step_lines):raise CompositionError('diagram step label cannot fit its card')
     card_h=196+max(len(l) for l in step_lines)*38+30
-    if cta and typography.width(cta,'medium',40)>W-2*M-128:raise CompositionError('CTA too wide for the button')
+    if cta and typography.width(cta,wt['cta'],40)>W-2*M-128:raise CompositionError('CTA too wide for the button')
     for size in range(124,63,-2):
-        lines=typography.balanced(heading,'bold',size,W-2*M,3)
+        lines=typography.balanced(shown,wt['heading'],size,W-2*M,3)
         if not lines:continue
         lead=int(size*1.0)
-        top=40+mascot_size+20 if typography.width(lines[0],'bold',size)>W-2*M-mascot_size-24 else 120
+        top=40+mascot_size+20 if typography.width(lines[0],wt['heading'],size)>W-2*M-mascot_size-24 else 120
         heading_end=top+int(size*.74)+(len(lines)-1)*lead
         sub_end=heading_end+(30+sub_size+(len(description_lines)-1)*sub_lead if description_lines else 0)
         pill_top=sub_end+46
@@ -304,7 +353,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     for x,y in cards:
         glow.rounded_rectangle(x2(x+6,y+18,x+card_w-6,y+card_h+8),radius=56,fill=(99,91,255,46))
     if cta:
-        bw=max(380,int(typography.width(cta,'medium',40))+128);bx=(W-bw)//2
+        bw=max(380,int(typography.width(cta,wt['cta'],40))+128);bx=(W-bw)//2
         glow.rounded_rectangle(x2(bx+16,cta_top+22,bx+bw-16,cta_top+108),radius=52,fill=(99,91,255,110))
     shadow=shadow.filter(ImageFilter.GaussianBlur(40))
     for i,(x,y) in enumerate(cards):
@@ -317,7 +366,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
         shapes.ellipse(x2(ax-24,ay-24,ax+24,ay+24),fill='#FFFFFF',outline=(231,228,250,255),width=2)
         shapes.line(x2(ax-10,ay,ax+8,ay),fill='#635BFF',width=7)
         shapes.polygon((x2(ax+12,ay)+x2(ax+2,ay-9)+x2(ax+2,ay+9)),fill='#635BFF')
-    pw=int(typography.width(label,'semibold',28))+56;px=(W-pw)//2
+    pw=int(typography.width(label,wt['pill'],28))+56;px=(W-pw)//2
     if pw>W-2*M:raise CompositionError('workflow label too wide for its pill')
     shapes.rounded_rectangle(x2(px,pill_top,px+pw,pill_top+60),radius=60,fill='#ECEAFF')
     if cta:shapes.rounded_rectangle(x2(bx,cta_top,bx+bw,cta_top+100),radius=52,fill='#635BFF')
@@ -334,26 +383,28 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     draw=ImageDraw.Draw(canvas)
     baseline=top+int(size*.74)
     for i,line in enumerate(lines):
-        typography.draw(draw,(M,baseline),line,'bold',size,'#07080D' if i<len(lines)-1 or len(lines)==1 else '#635BFF')
+        typography.draw(draw,(M,baseline),line,wt['heading'],size,HEADING_INK if i<len(lines)-1 or len(lines)==1 else HEADING_ACCENT)
         baseline+=lead
     baseline+=30-lead+sub_size
     for line in description_lines:
-        typography.draw(draw,(M,baseline),line,'regular',sub_size,'#5D6070');baseline+=sub_lead
+        typography.draw(draw,(M,baseline),line,wt['description'],sub_size,DESCRIPTION_INK);baseline+=sub_lead
     def centred(text,weight,size,cx,y,fill):
         typography.draw(draw,(int(cx-typography.width(text,weight,size)/2),y),text,weight,size,fill)
-    centred(label,'semibold',28,W/2,pill_top+40,'#4B43D9')
+    centred(label,wt['pill'],28,W/2,pill_top+40,'#4B43D9')
     tallest=max(len(l) for l in step_lines)
     for (x,y),lines_ in zip(cards,step_lines):
         offset=(tallest-len(lines_))*19
-        for j,line in enumerate(lines_):centred(line,'semibold',32,x+card_w/2,y+196+offset+j*38+6,'#07080D')
-    if cta:centred(cta,'medium',40,W/2,cta_top+64,'#FFFFFF')
+        for j,line in enumerate(lines_):centred(line,wt['step'],32,x+card_w/2,y+196+offset+j*38+6,'#07080D')
+    if cta:centred(cta,wt['cta'],40,W/2,cta_top+64,'#FFFFFF')
     destination.parent.mkdir(parents=True,mode=0o700,exist_ok=True)
     canvas.convert('RGB').save(destination,format='PNG',optimize=True)
     destination.chmod(0o600)
     metadata={'width':W,'height':H,'format':'PNG','review_status':'draft',
               'layout':'P3 labelled three-step draft; no approved exact template ID',
               'selected_text':rendered_text(slide),
+              'heading_display':shown,'heading_case':'title (display transform; selected_text keeps the frozen copy)',
               'heading_lines':lines,'heading_size':size,'description_lines':description_lines,
+              'font_weights':dict(wt),'wave_palette':[WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT],
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
               'font_sha256':{a:assets.entries[a]['sha256'] for a in sorted(typography.coverage)},
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],
@@ -369,7 +420,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
 LAYOUT_ASSETS={
     'p3-header':('asset.mascot.met','asset.font.sinar-bold','asset.font.sinar-regular','asset.font.sinar-medium','asset.font.inter-variable'),
     'p3-labelled-steps':('asset.mascot.met','asset.font.sinar-bold','asset.font.sinar-regular','asset.font.sinar-semibold',
-                         'asset.font.sinar-medium','asset.font.inter-variable'),
+                         'asset.font.inter-variable'),
 }
 LAYOUT_FIELDS={'heading','description','cta','visual_direction','required_asset_ids'}
 
