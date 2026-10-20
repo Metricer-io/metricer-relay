@@ -117,3 +117,48 @@ def test_http_refuses_non_loopback_and_missing_tokens(make_cfg):
         make_cfg(http_host="0.0.0.0")
     with pytest.raises(ValueError, match="token_file"):
         build_server(make_cfg(), http_auth=True)
+
+
+async def test_image_file_is_the_exact_owner_scoped_original_as_a_resource(make_cfg, monkeypatch):
+    """Full-file delivery: embedded blob and resource read return the stored bytes, never a preview."""
+    import base64
+    import hashlib
+    import json
+    from pathlib import Path
+    from metricer_relay.images import jobs
+    png = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 400
+    mine = "task_" + "a" * 20
+
+    class Images:
+        def __init__(self, *a):
+            pass
+
+        def result(self, *, image_id, caller):
+            if image_id != mine or caller != "local-operator":
+                raise ValueError("unknown image request for this caller")
+            return {"image_id": image_id, "state": "succeeded"}, png
+
+        def report(self, *, image_id, caller):
+            self.result(image_id=image_id, caller=caller)
+            return {"report_version": "synthetic", "image": {"sha256": hashlib.sha256(png).hexdigest()}}
+
+    monkeypatch.setattr(jobs, "ImageJobs", Images)
+    cfg = make_cfg()
+    object.__setattr__(cfg, "image_policy", Path("/synthetic/image-policy.json"))  # tools only; Images is faked
+    async with Client(build_server(cfg)) as client:
+        res = await client.call_tool("get_image_file", {"image_id": mine})
+        summary, embedded = json.loads(res.content[0].text), res.content[1].resource
+        raw = base64.b64decode(embedded.blob)
+        assert raw == png and summary["sha256"] == hashlib.sha256(png).hexdigest() and summary["bytes"] == len(png)
+        assert embedded.mime_type == "image/png" and str(embedded.uri) == f"relay://images/{mine}/image.png"
+        report = await client.call_tool("get_image_file", {"image_id": mine, "part": "report"})
+        assert json.loads(base64.b64decode(report.content[1].resource.blob))["image"]["sha256"] == summary["sha256"]
+        read = await client.read_resource(f"relay://images/{mine}/image.png")
+        assert base64.b64decode(read[0].blob) == png
+        other = "task_" + "b" * 20
+        with pytest.raises(ToolError, match="Image request refused"):
+            await client.call_tool("get_image_file", {"image_id": other})
+        with pytest.raises(Exception, match="unavailable"):
+            await client.read_resource(f"relay://images/{other}/image.png")
+        with pytest.raises(Exception):
+            await client.read_resource("relay://images/../../etc/passwd/image.png")

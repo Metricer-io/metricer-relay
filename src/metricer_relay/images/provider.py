@@ -25,6 +25,10 @@ class ImageWorkerError(ValueError):
     pass
 
 
+class ImageWorkerTimeout(ImageWorkerError):
+    pass
+
+
 def require_provider_egress(helper_config: Path) -> None:
     """Fail closed on direct/log-only egress. The root helper controls the actual network."""
     for p in (helper_config, *helper_config.parents):
@@ -212,7 +216,7 @@ async def run_image_turn(helper: Path, helper_config: Path, task_id: str, model:
     try:
         return await asyncio.wait_for(work(), timeout=timeout)
     except asyncio.TimeoutError:
-        raise ImageWorkerError('image worker exceeded 300 seconds; not retried') from None
+        raise ImageWorkerTimeout('image worker exceeded 300 seconds; not retried') from None
     finally:
         if proc.returncode is None:
             proc.terminate()

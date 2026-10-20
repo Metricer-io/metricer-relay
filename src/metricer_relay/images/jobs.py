@@ -20,6 +20,7 @@ from ..registry import _read_confined
 
 TASK_RE=re.compile(r'task_[0-9a-f]{20}')
 HASH_RE=re.compile(r'[0-9a-f]{64}')
+RELEASE_RE=re.compile(r'metricer-relay-[0-9]{8}-[0-9a-f]{12}')
 POLICY_OWNER_UID=0
 MAX_IMAGE=16_000_000
 
@@ -40,8 +41,11 @@ def policy(path: Path, *, allow_expired=False):
     required={'version','caller','expires_at','model','max_runs_total','max_runs_per_day',
               'endpoint_uid','dispatcher_uid','asset_registry','asset_registry_sha256','asset_ids',
               'queue_dir','result_dir','state_dir','provider_sha256','renderer_sha256'}
-    if not isinstance(p,dict) or set(p)!=required or type(p['version']) is not int or p['version'] not in (1,2):
+    # release_id is optional: the deployment records which reviewed release the pins belong to.
+    if not isinstance(p,dict) or not required<=set(p)<=required|{'release_id'} or type(p['version']) is not int or p['version'] not in (1,2):
         raise ValueError('invalid image policy')
+    if 'release_id' in p and not (isinstance(p['release_id'],str) and RELEASE_RE.fullmatch(p['release_id'])):
+        raise ValueError('invalid image policy release id')
     if not re.fullmatch(r'oauth:[A-Za-z0-9._-]{8,128}',p['caller']) or not re.fullmatch(r'[A-Za-z0-9._-]{1,64}',p['model']):
         raise ValueError('image policy must pin an OAuth caller and model')
     for k in ('endpoint_uid','dispatcher_uid'):
@@ -59,6 +63,11 @@ def policy(path: Path, *, allow_expired=False):
     for k in ('asset_registry_sha256','provider_sha256','renderer_sha256'):
         if not isinstance(p[k],str) or not HASH_RE.fullmatch(p[k]):raise ValueError('invalid image policy hash')
     return p,digest(raw)
+
+
+def image_uri(image_id: str, part: str = 'image.png') -> str:
+    """MCP resource URI: an owner-checked name, never a filesystem path, public link or credential."""
+    return f'relay://images/{image_id}/{part}'
 
 
 def write_new(path: Path, raw: bytes):
@@ -158,22 +167,43 @@ class ImageJobs:
             raise
         return {'image_id':image_id,'state':'queued','next_step':'get_image_result; never submit a retry automatically'}
 
-    def result(self,*,image_id,caller):
+    def sealed(self,image_id,caller):
+        """The owner's sealed result packet and, when it succeeded, the hash-checked original PNG bytes."""
         row=self.owned(image_id,caller);p,_=policy(self.policy_path,allow_expired=True)
         try:r=read_packet(Path(p['result_dir']),image_id,'result.json',owner=p['dispatcher_uid'])
-        except FileNotFoundError:return {'image_id':image_id,'state':row['state'],'review_status':'pending'},None
+        except FileNotFoundError:return row,None,None
         b=json.loads(row['body'])
         if (r.get('request_sha256')!=row['request_sha256'] or r.get('manifest_hash')!=row['manifest_hash']
                 or r.get('caller')!=caller or r.get('image_id')!=image_id):raise ValueError('image result does not match this request')
-        if r.get('state')!='succeeded':
-            with self.connect() as c:c.execute('UPDATE image_jobs SET state=? WHERE id=?',('failed',image_id))
-            return {'image_id':image_id,'state':'failed','error':r.get('error','image worker failed'),'review_status':'not generated'},None
+        if r.get('state')!='succeeded':return row,r,None
         raw=_read_confined(Path(p['result_dir'])/image_id,'image.png',MAX_IMAGE,'image artifact')
         if digest(raw)!=r.get('image_sha256') or not raw.startswith(b'\x89PNG\r\n\x1a\n'):
             raise ValueError('image bytes changed after validation; not returned')
         if r.get('selected_text')!=rendered_text(b['slide']):
             raise ValueError('image copy differs from the inspected selection')
+        return row,r,raw
+
+    def result(self,*,image_id,caller):
+        row,r,raw=self.sealed(image_id,caller)
+        if r is None:return {'image_id':image_id,'state':row['state'],'review_status':'pending'},None
+        if raw is None:
+            with self.connect() as c:c.execute('UPDATE image_jobs SET state=? WHERE id=?',('failed',image_id))
+            out={'image_id':image_id,'state':'failed','error':r.get('error','image worker failed'),'review_status':'not generated'}
+            if r.get('error_category'):out['error_category']=r['error_category']
+            return out,None
         with self.connect() as c:c.execute('UPDATE image_jobs SET state=? WHERE id=?',('succeeded',image_id))
         out={k:r[k] for k in ('image_id','state','image_sha256','width','height','selected_text','model','usage','review_status')}
         if r.get('review_warnings'):out['review_warnings']=r['review_warnings']
+        out['full_file']={'tool':'get_image_file','resource_uri':image_uri(image_id),'bytes':len(raw)}
         return out,raw
+
+    def report(self,*,image_id,caller):
+        """Render report for the owner's succeeded image. Older results keep only what they recorded."""
+        _,r,raw=self.sealed(image_id,caller)
+        if raw is None:raise ValueError('no succeeded image for this caller')
+        if 'report' not in r:
+            return {'report_version':None,'image':{'image_id':image_id,'sha256':r['image_sha256'],'bytes':len(raw)},
+                    'note':'this image predates render reports; release identity, per-run fonts and final-pixel '
+                           'palette checks were not recorded and are not reconstructed',
+                    'composition':r.get('composition')}
+        return {**r['report'],'composition':r['composition']}
