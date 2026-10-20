@@ -142,8 +142,7 @@ def test_labelled_render_exact_text_fonts_dimensions_and_new_candidate(tmp_path)
         assert meta['font_sha256'][aid] == assets.entries[aid]['sha256']
     assert meta['font_weights'] == {'heading': 'bold', 'description': 'regular', 'pill': 'semibold',
                                     'step': 'bold', 'cta': 'bold'}
-    assert meta['heading_display'] == render.title_case(slide['heading'])
-    assert meta['selected_text']['heading'] == slide['heading']
+    assert ' '.join(meta['heading_lines']) == slide['heading']  # frozen heading drawn as selected
     assert meta['mascot_sha256'] == assets.entries['asset.mascot.met']['sha256']
     assert meta['sha256'] == hashlib.sha256((tmp_path / 'candidate.png').read_bytes()).hexdigest()
     with Image.open(tmp_path / 'candidate.png') as image:
@@ -255,11 +254,6 @@ def test_met_is_alpha_composited_unaltered_and_opaque_ground_is_reported(tmp_pat
     assert meta['mascot_alpha'] == 'opaque' and 'opaque background' in meta['review_warnings'][0]
     with Image.open(tmp_path / 'opaque.png') as image:
         assert image.getpixel((862 + 5, 45)) == (254, 254, 254)
-
-
-def test_title_case_is_a_display_transform_only():
-    assert render.title_case('Which leads matter to your business?') == 'Which Leads Matter To Your Business?'
-    assert render.title_case('send CAPI events') == 'Send CAPI Events'
 
 
 def test_dark_generated_waves_are_recoloured_into_the_light_palette():

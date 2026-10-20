@@ -273,11 +273,6 @@ def _lavender_waves(canvas):
     return Image.composite(Image.new('RGB',(W,H),WAVE_FOOT),waves,foot.resize((W,H)))
 
 
-def title_case(text: str) -> str:
-    """Display transform for headings: each word starts with a capital; other letters are kept."""
-    return ' '.join(w[:1].upper()+w[1:] for w in text.split(' '))
-
-
 def compose_steps(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
     """P3-style labelled three-step draft: exact copy, exact structured diagram labels, original Met.
 
@@ -322,7 +317,6 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     wash=Image.linear_gradient('L').resize((W,H)).point(lambda v:255 if v<121 else max(0,int(255-(v-121)*3.6)))
     canvas=Image.composite(Image.new('RGB',(W,H),WAVE_BASE),canvas,wash).convert('RGBA')
     typography=Type(assets);wt=STEP_WEIGHTS
-    shown=title_case(heading)
     mascot_size=150
     sub_size,sub_lead=40,52
     description_lines=typography.wrap(description,wt['description'],sub_size,W-2*M) if description else []
@@ -333,7 +327,7 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     card_h=196+max(len(l) for l in step_lines)*38+30
     if cta and typography.width(cta,wt['cta'],40)>W-2*M-128:raise CompositionError('CTA too wide for the button')
     for size in range(124,63,-2):
-        lines=typography.balanced(shown,wt['heading'],size,W-2*M,3)
+        lines=typography.balanced(heading,wt['heading'],size,W-2*M,3)
         if not lines:continue
         lead=int(size*1.0)
         top=40+mascot_size+20 if typography.width(lines[0],wt['heading'],size)>W-2*M-mascot_size-24 else 120
@@ -402,7 +396,6 @@ def compose_steps(background: bytes, slide: dict, assets: Assets, destination: P
     metadata={'width':W,'height':H,'format':'PNG','review_status':'draft',
               'layout':'P3 labelled three-step draft; no approved exact template ID',
               'selected_text':rendered_text(slide),
-              'heading_display':shown,'heading_case':'title (display transform; selected_text keeps the frozen copy)',
               'heading_lines':lines,'heading_size':size,'description_lines':description_lines,
               'font_weights':dict(wt),'wave_palette':[WAVE_BASE,WAVE_LIGHT,WAVE_MAIN,WAVE_DEEP,WAVE_FOOT],
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
