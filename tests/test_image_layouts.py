@@ -438,3 +438,59 @@ def test_centre_fill_distinguishes_waves_from_an_occluded_feature():
     feature = waves.copy()
     ImageDraw.Draw(feature).rounded_rectangle((400, 450, 680, 1300), radius=30, fill='#302060')
     assert render._centre_feature(feature, 300, 780) is True
+
+
+SYNTHETIC_ROW_DESCRIPTION = ('First selected row. Second selected row. Third selected row. '
+                             'Fourth selected row. This closing sentence explains the selected rows without adding facts.')
+
+
+def test_header_checklist_preserves_five_sentences_and_refuses_overflow(tmp_path):
+    from PIL import Image
+    assets = Assets.load(private_assets())
+    slide = {**LEGACY, 'heading': 'Inspect the selected stages', 'cta': '', 'description': SYNTHETIC_ROW_DESCRIPTION}
+    meta = render.render(b'', slide, assets, tmp_path / 'rows.png')
+    assert meta['layout_variant'] == 'four-rows-with-support'
+    assert meta['selected_text'] == {k: slide[k] for k in ('heading', 'description', 'cta')}
+    assert ' '.join(meta['description_lines']) == slide['description']
+    rows = [r for r in meta['text_runs'] if r['block'].startswith('row_')]
+    assert [r['text'] for r in rows] == ['First selected row.', 'Second selected row.',
+                                         'Third selected row.', 'Fourth selected row.']
+    assert all(r['size'] == 48 and r['weight'] == 'regular' for r in rows)
+    assert all(r['size'] == 42 for r in meta['text_runs'] if r['block'] == 'supporting_text')
+    assert not any(r['block'] == 'cta' for r in meta['text_runs'])
+    assert meta['fallback_glyphs'] == [] and meta['review_warnings'] == []
+    boxes = meta['geometry']['row_boxes_xyxy']
+    assert len(boxes) == 4 and all(60 <= x0 < x1 <= 1020 and 0 < y0 < y1 < 1080 for x0,y0,x1,y1 in boxes)
+    assert all(a[3] < b[1] for a,b in zip(boxes,boxes[1:]))
+    assert boxes[-1][3] < meta['geometry']['supporting_first_baseline'] - 42
+    assert meta['mascot_alpha'] == 'transparent'
+    with Image.open(tmp_path / 'rows.png') as image:
+        assert image.size == (1080, 1350)
+    with pytest.raises(CompositionError, match='overwrite'):
+        render.render(b'', slide, assets, tmp_path / 'rows.png')
+    unsupported = [
+        {**slide, 'description': ' '.join(['A selected sentence.'] * 6)},
+        {**slide, 'description': ' '.join(['A selected sentence.'] * 4) + ' Closing text without terminal punctuation'},
+        {**slide, 'cta': 'A selected action'},
+        {**slide, 'description': ('A very long row ' * 14) + '. Second row. Third row. Fourth row. Supporting sentence.'},
+        {**slide, 'description': 'First row. Second row. Third row. Fourth row. ' + 'Supporting text ' * 45 + '.'},
+    ]
+    for i, bad in enumerate(unsupported):
+        with pytest.raises(CompositionError):
+            render.render(b'', bad, assets, tmp_path / f'refused-{i}.png')
+        assert not (tmp_path / f'refused-{i}.png').exists()
+
+
+def test_header_checklist_existing_brief_dispatches_without_contract_changes(tmp_path, monkeypatch):
+    slide = {**LEGACY, 'cta': '', 'description': SYNTHETIC_ROW_DESCRIPTION}
+    run = run_dispatcher(tmp_path, monkeypatch, 2, slide)
+    assert run.result['state'] == 'succeeded', (run.out / 'operator-error.txt').read_text()
+    assert run.prompts == [] and run.result['model'] is None
+    assert run.result['usage']['total_tokens'] == 0
+    report = run.q.report(image_id=run.r['image_id'], caller=run.policy['caller'])
+    assert report['composition']['layout_variant'] == 'four-rows-with-support'
+    assert report['composition']['selected_text'] == run.r['selected_text']
+    assert report['source']['manifest_hash'] == run.r['manifest_hash']
+    assert report['execution'] == {'mode': 'local-compositor', 'model_invoked': False}
+    with pytest.raises(ValueError):
+        run.q.report(image_id=run.r['image_id'], caller='oauth:another-client')

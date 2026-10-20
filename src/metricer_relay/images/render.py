@@ -278,6 +278,25 @@ def _header_description_lines(typography, text, width):
     return result
 
 
+def _header_row_plan(typography, description, width):
+    """Format exactly five complete sentences as four rows and a closing support block.
+
+    This is a bounded typography variant of p3-header, not new content. Never
+    consult visual_direction, invent labels, or reinterpret punctuation into words.
+    Only used when the ordinary three-line body overflows and the CTA is empty.
+    """
+    import re
+    parts=re.split(r'(?<=[.!?])\s+',description.strip())
+    if len(parts)!=5 or any(not part or part[-1] not in '.!?' for part in parts):return None
+    if ' '.join(parts)!=' '.join(description.split()):return None
+    rows=parts[:4]
+    if any(typography.width(row,'regular',48)>width for row in rows):
+        raise CompositionError('checklist row exceeds the readable text column','layout_fit')
+    support=typography.wrap(parts[4],'regular',42,width)
+    if len(support)>2:raise CompositionError('checklist supporting text exceeds two readable lines','layout_fit')
+    return {'rows':rows,'supporting_text':parts[4],'supporting_lines':support}
+
+
 def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -> dict:
     """Header slides use approved code-drawn waves, never generated scenery.
 
@@ -292,7 +311,9 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
     if destination.exists():raise CompositionError('never overwrite an image artifact')
     typography=Type(assets);width=960;left=60
     description_lines=_header_description_lines(typography,description,width) if description else []
-    if len(description_lines)>3:raise CompositionError('subheading exceeds three readable lines','layout_fit')
+    row_plan=_header_row_plan(typography,description,width) if len(description_lines)>3 and not cta else None
+    if len(description_lines)>3 and row_plan is None:
+        raise CompositionError('subheading exceeds three readable lines and has no supported row format','layout_fit')
     for size in range(134,83,-2):
         try:lines=typography.wrap(heading,'bold',size,width)
         except CompositionError as error:
@@ -300,7 +321,9 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
             raise
         pitch=round(size*136/134)
         body_baseline=296+(len(lines)-1)*pitch+104
-        if len(lines)<=3 and body_baseline+max(0,len(description_lines)-1)*58<=820:break
+        body_bottom=(body_baseline+3*76+104+(len(row_plan['supporting_lines'])-1)*50 if row_plan
+                     else body_baseline+max(0,len(description_lines)-1)*58)
+        if len(lines)<=3 and body_bottom<=(1080 if row_plan else 820):break
     else:raise CompositionError('heading cannot fit without changing selected copy','layout_fit')
     canvas=abstract_waves()
     raw=io.BytesIO();canvas.save(raw,format='PNG',optimize=True)
@@ -311,8 +334,21 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
         typography.draw(draw,(left,baseline),line,'bold',size,'#07080D' if i==0 else '#635BFF','heading')
         baseline+=pitch
     baseline=body_baseline
-    for line in description_lines:
-        typography.draw(draw,(left,baseline),line,'regular',52,'#737786','description');baseline+=58
+    row_boxes=[];support_baseline=None
+    if row_plan:
+        for i,line in enumerate(row_plan['rows']):
+            typography.draw(draw,(left,baseline),line,'regular',48,'#737786',f'row_{i+1}')
+            bounds=typography.font('regular',48).getbbox(line,anchor='ls')
+            row_boxes.append([left+bounds[0],baseline+bounds[1],left+bounds[2],baseline+bounds[3]])
+            baseline+=76
+        support_baseline=body_baseline+3*76+104
+        baseline=support_baseline
+        for line in row_plan['supporting_lines']:
+            typography.draw(draw,(left,baseline),line,'regular',42,'#737786','supporting_text');baseline+=50
+        description_lines=row_plan['rows']+row_plan['supporting_lines']
+    else:
+        for line in description_lines:
+            typography.draw(draw,(left,baseline),line,'regular',52,'#737786','description');baseline+=58
     with Image.open(io.BytesIO(assets.bytes('asset.mascot.met'))) as mascot:
         mascot=mascot.convert('RGBA');mascot.thumbnail((172,172),Image.Resampling.LANCZOS)
         visible=mascot.getbbox()
@@ -339,11 +375,14 @@ def compose(background: bytes, slide: dict, assets: Assets, destination: Path) -
               'layout':'P3 starting-direction draft; no approved exact template ID',
               'selected_text':{'heading':heading,'description':description,'cta':cta},
               'heading_lines':lines,'description_lines':description_lines,
+              'layout_variant':'four-rows-with-support' if row_plan else 'header',
               'fallback_font':'Inter','fallback_glyphs':sorted(typography.fallback_glyphs),
               'mascot_sha256':assets.entries['asset.mascot.met']['sha256'],'mascot_alpha':mascot_alpha,
               'geometry':{'left_margin':left,'text_width':width,'heading_size':size,'heading_first_baseline':296,
-                          'heading_line_pitch':pitch,'description_size':52,'description_first_baseline':body_baseline,
-                          'description_line_pitch':58,'mascot_visible_bbox':mascot_box},
+                          'heading_line_pitch':pitch,'description_size':48 if row_plan else 52,'description_first_baseline':body_baseline,
+                          'description_line_pitch':76 if row_plan else 58,'mascot_visible_bbox':mascot_box,
+                          'row_boxes_xyxy':row_boxes,'supporting_first_baseline':support_baseline,
+                          'supporting_size':42 if row_plan else None},
               'wave_palette':list(PROCEDURAL_WAVE_PALETTE.values()),
               'background':{'kind':'procedural','generator':'metricer-abstract-ribbons/v1',
                             'source_sha256':background_sha256,'source_size':[1080,1350],

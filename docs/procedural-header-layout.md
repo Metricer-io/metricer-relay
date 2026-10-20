@@ -34,16 +34,32 @@ procedural generator/version, actual background PNG hash, pinned renderer hash,
 font runs, assets used, geometry, Met alpha status and final-pixel palette checks.
 The download format and ownership checks are unchanged.
 
-The header layout is text plus ribbons, not an arbitrary carousel-layout engine.
-It does not implement illustration or long checklist directions from free text.
-In particular, a four-row checklist plus supporting text can exceed its three-line
-description bound; inspect fit rather than promising support for that structure.
+## Four-row description variant
+
+If the ordinary three-line description overflows, a header with an empty CTA can
+use the bounded `four-rows-with-support` variant. Its frozen description must be
+exactly five complete sentences, ending in `.`, `!` or `?`, separated by whitespace.
+The first four become separate 48 px Sinar Regular rows, each fitting the 960 px
+column without wrapping. The fifth becomes 42 px supporting text, at most two
+lines. These are formatting rules, not semantic inference from the design notes.
+Every word/punctuation mark remains from the frozen description, in order.
+
+The renderer records `layout_variant`, individual row font runs and bounding boxes,
+and supporting-text size and baseline. It rejects extra/unfinished sentences,
+oversized rows/supporting text, and an overflowing description with a CTA. Other
+long descriptions remain unsupported. No icons, bullets, numbers, cards or new text
+are inserted. Descriptions already fitting three lines keep their original layout.
+
+This works with existing Gary briefs, image requests, tools and output contracts:
+no new layout enum, source mutation, model run or schema-policy update is needed.
+The standard frozen-description and owner checks still cover all rendered text.
+The header remains text plus ribbons, not an arbitrary illustration engine.
 
 ## Deployment boundary
 
 This change is not a deployment. A reviewed release must update only the image
-policy renderer_sha256 and release_id to the merged release, then restart the
-public and private services because both import the renderer. The provider hash,
+policy renderer_sha256 and release_id to the merged release, then restart only
+metricer-relay-content, the service that runs the image renderer. The provider hash,
 asset registry, OAuth identity, content policy, run limits and existing job records
 do not need changes. Prepare a fresh request after deployment; never modify an
 old frozen request or convert a failed job into success.
