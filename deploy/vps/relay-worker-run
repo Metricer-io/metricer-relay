@@ -271,6 +271,7 @@ pc() { exec 4<>/dev/tcp/$PROXY/3128 2>/dev/null || { echo none; return; }; print
 h=${ALLOWED%:*}; p=${ALLOWED##*:}
 if [ "${NETWORK_POLICY:-https}" = proxy ]; then
   echo "egress_https $( [ "$(t "$h" "$p")" = blocked ] && echo ok || echo fail ) direct $ALLOWED must be blocked (proxy only)"
+  timeout 5 getent ahostsv4 example.com >/dev/null 2>&1 && echo "dns_forwarding_blocked fail public DNS resolved" || echo "dns_forwarding_blocked ok public DNS forwarding unavailable"
   a=$(pc "$ALLOWED"); echo "egress_proxy_allowed $( [ "$a" = 200 ] && echo ok || echo fail ) $ALLOWED via $PROXY -> $a"
   want=$( [ "$EGRESS_MODE" = enforce ] && echo 403 || echo 200 ); d=$(pc example.com:443)
   echo "egress_proxy_unlisted $( [ "$d" = "$want" ] && echo ok || echo fail ) example.com:443 via $PROXY -> $d (want $want in $EGRESS_MODE mode)"

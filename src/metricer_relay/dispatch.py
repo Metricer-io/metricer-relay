@@ -205,12 +205,19 @@ def write_new(path: Path, value: dict | bytes) -> None:
     data = value if isinstance(value, bytes) else canonical(value)
     if len(data) > MAX_PACKET:
         raise ValueError("packet too big")
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
-    os.fchmod(fd, 0o640)  # shared, setgid mailbox group; independent of the service umask
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
+    # Publish only complete bytes. Readers never see an empty/partial result packet.
+    import uuid
+    temp = path.parent / (".packet-" + uuid.uuid4().hex)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640)
+    try:
+        os.fchmod(fd, 0o640)  # shared setgid mailbox group, independent of service umask
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.link(temp, path, follow_symlinks=False)  # atomic, refuses every existing destination
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def submit_request(cfg: RelayConfig, task: dict, manifest_hash: str, job_id: str) -> dict:
