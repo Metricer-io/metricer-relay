@@ -21,11 +21,16 @@ hashes have not been independently matched here. No live state is changed by a P
 | Exact template ID missing | Use current approved style direction; report template pending | Versioned exact templates still needed |
 | 12k vs 16k | 16k already approved earlier; preserve it | Select excerpts, not all full files |
 
-Open decisions are deliberately not inferred: experience years; font licence
-provenance; absent references/approval status; Meta-acting wording; Pro limits and
-support; setup-fee timing. No disputed figures/prices are promoted to approved
-facts. In particular, a third-party font link is not silently treated as a licence.
-No font files, raw stories, private profiles or photos are copied to GitHub.
+Owner updates received after the audit: **11+ years** and **font licence approved
+by Jame on 20 Oct**. These are no longer unresolved approval decisions. Preserve
+the original licence note and source link as provenance; no font files are copied
+to GitHub. Full current source hashes/bytes still need matching before import.
+Published posts and post logs are not retroactively edited by these rulings.
+
+Still open: absent references/template approval, Meta-acting wording, Pro limits
+and support, and setup-fee timing. No disputed prices or claims are inferred.
+Keep the previously approved 16,000-character maximum; smaller excerpts fit.
+No raw stories, private profiles, font files or photos are copied to GitHub.
 
 These corrections do not activate the routes. Public real-worker authorization,
 owner-checked full artifact delivery, provider-restricted egress, source approval,

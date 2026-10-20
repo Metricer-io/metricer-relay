@@ -131,8 +131,23 @@ to a real worker in this branch. Existing Russell network policy is unchanged.
 The fake integration containers remain offline under the existing deployed helper;
 no production firewall or route was changed by these draft corrections.
 
-Open owner decisions remain: 10+/11 years, Sinar licence provenance, missing
-reference images/approvals, Meta-acting wording, Pro entitlements/support and setup
-fee timing. Until resolved, omit disputed experience/pricing claims, retain cautious
-capability wording, and report missing licence/reference approvals. The 16,000-
-character limit was already approved; full source files still need selection.
+Owner rulings recorded 20 Oct: Jame confirms **11+ years** and approves the Sinar
+font licence. Keep the original licence note/provenance unchanged. The user
+reported updated Hub records; their abbreviated hashes are not sufficient to
+register source bytes. Match full SHA-256 values to actual selected exports before
+package approval. No files on Grokbot are modified by this documentation update.
+
+Open decisions remain: Meta-acting wording, Pro entitlements/support, setup-fee
+timing, exact template approval and missing reference images. Omit disputed offer
+assertions; retain cautious capability wording pending the owner's decision.
+The previously approved 16,000-character ceiling remains; packages may be smaller.
+Tim reports verbatim excerpt sets of 11,607 (JP), 11,985 (GaryVee) and 9,541 (Jame)
+characters outside Git. Those paths are on Grokbot, not this Mac, and have not been
+read, transferred or independently measured here. Recheck the entire selection,
+including all role/skill/reference text, through staging and inspection.
+
+Tim reports Sinar lacks +, %, $, and ₹. GaryVee's brief must direct those glyphs
+to Inter while retaining Sinar for supported brand text, including the plus in
+200+. Never remove or rewrite approved copy to work around a glyph gap. Verify
+actual font assets and rendered glyphs in the later image workflow; no image is
+rendered by this text-only route.
