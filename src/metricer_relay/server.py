@@ -7,7 +7,7 @@ import hmac
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
@@ -195,5 +195,53 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
                 return metadata
             import json
             return [json.dumps(metadata, ensure_ascii=False), Image(data=raw, format="png")]
+
+        # Full-file delivery: the exact stored bytes as an MCP resource, never resized, never a
+        # public link, file path or URL credential. Ownership is the same OAuth caller check.
+        def image_file(image_id: str, part: str):
+            import json
+            if part == "report":
+                report = image_guard(images().report, image_id=image_id, caller=_caller())
+                return json.dumps(report, indent=2, ensure_ascii=False).encode(), "application/json", "report.json"
+            metadata, raw = image_guard(images().result, image_id=image_id, caller=_caller())
+            if raw is None:
+                raise ToolError("No succeeded image for this caller yet; call get_image_result for its state.")
+            return raw, "image/png", "image.png"
+
+        @mcp.tool
+        def get_image_file(image_id: str, part: Annotated[Literal["png", "report"], Field(
+                description="png: the original 1080x1350 PNG. report: the render report JSON.")] = "png") -> list:
+            """The exact original file for your own succeeded image, as an embedded MCP resource (base64 blob).
+            Not a resized preview. Save the resource bytes and compare their SHA-256 with sha256."""
+            import base64
+            import json
+            from mcp import types
+            from .images.jobs import image_uri
+            raw, mime, name = image_file(image_id, part)
+            uri = image_uri(image_id, name)
+            summary = {"image_id": image_id, "part": part, "resource_uri": uri, "mime_type": mime, "bytes": len(raw),
+                       "sha256": hashlib.sha256(raw).hexdigest(),
+                       "verify": "decode the resource blob from base64, save it unchanged, then: shasum -a 256 <file>"}
+            if part == "png":
+                summary.update(width=1080, height=1350)
+            blob = types.BlobResourceContents(uri=uri, mime_type=mime, blob=base64.b64encode(raw).decode())
+            return [json.dumps(summary, ensure_ascii=False), types.EmbeddedResource(type="resource", resource=blob)]
+
+        def resource_guard(image_id: str, part: str) -> bytes:
+            from fastmcp.exceptions import ResourceError
+            try:
+                return image_file(image_id, part)[0]
+            except ToolError:
+                raise ResourceError("Image file unavailable; verify ownership and that the image succeeded.") from None
+
+        @mcp.resource("relay://images/{image_id}/image.png", mime_type="image/png")
+        def image_png(image_id: str) -> bytes:
+            """Your succeeded image: the original PNG bytes."""
+            return resource_guard(image_id, "png")
+
+        @mcp.resource("relay://images/{image_id}/report.json", mime_type="application/json")
+        def image_report(image_id: str) -> bytes:
+            """Your succeeded image's render report."""
+            return resource_guard(image_id, "report")
 
     return mcp

@@ -113,3 +113,38 @@ async def test_private_claim_is_once_and_rejects_wrong_caller_before_provider(im
     result=await d.handle(r['image_id'])
     assert result['state']=='failed' and calls==[]
     assert await d.handle(r['image_id']) is None
+
+def seal(q,d,r,caller,**packet):
+    row=q.owned(r['image_id'],caller);out=d['results']/r['image_id'];out.mkdir()
+    (out/'result.json').write_text(json.dumps({'image_id':r['image_id'],'caller':caller,'request_sha256':row['request_sha256'],
+                                               'manifest_hash':row['manifest_hash'],**packet}))
+    return out
+
+def test_failed_result_shows_safe_category_and_old_reports_are_not_reconstructed(image_queue,monkeypatch):
+    q,_,p,d=image_queue;caller=p['caller']
+    monkeypatch.setattr(jobs,'read_packet',lambda root,iid,name,owner:json.loads((root/iid/name).read_text()))
+    failed=submit(q);q.start(image_id=failed['image_id'],manifest_hash=failed['manifest_hash'],caller=caller)
+    seal(q,d,failed,caller,state='failed',error_category='unsupported_glyph',error='image worker failed closed (unsupported_glyph): heading: U+0027')
+    status,raw=q.result(image_id=failed['image_id'],caller=caller)
+    assert raw is None and status['error_category']=='unsupported_glyph' and 'U+0027' in status['error']
+    with pytest.raises(ValueError,match='no succeeded'):q.report(image_id=failed['image_id'],caller=caller)
+    old=submit(q,idempotency_key='image-request-002');q.start(image_id=old['image_id'],manifest_hash=old['manifest_hash'],caller=caller)
+    png=b'\x89PNG\r\n\x1a\n'+b'synthetic'
+    out=seal(q,d,old,caller,state='succeeded',image_sha256=hashlib.sha256(png).hexdigest(),width=1080,height=1350,
+             selected_text=old['selected_text'],model='gpt-6.1-sol',usage='unknown',review_status='draft',composition={'sha256':'x'})
+    (out/'image.png').write_bytes(png)
+    status,raw=q.result(image_id=old['image_id'],caller=caller)
+    assert raw==png and status['full_file']=={'tool':'get_image_file','resource_uri':f"relay://images/{old['image_id']}/image.png",'bytes':len(png)}
+    report=q.report(image_id=old['image_id'],caller=caller)
+    assert report['report_version'] is None and 'not reconstructed' in report['note'] and report['composition']=={'sha256':'x'}
+    with pytest.raises(ValueError,match='unknown image'):q.report(image_id=old['image_id'],caller='oauth:someone-else')
+
+def test_policy_release_id_is_optional_and_strict(image_queue):
+    _,pp,p,_=image_queue
+    for good in (None,'metricer-relay-20261020-6712b6c913b3'):
+        pp.write_text(json.dumps({**p,**({'release_id':good} if good else {})}));jobs.policy(pp)
+    for bad in ('../release','metricer-relay-latest',7):
+        pp.write_text(json.dumps({**p,'release_id':bad}))
+        with pytest.raises(ValueError,match='release'):jobs.policy(pp)
+    pp.write_text(json.dumps({**p,'extra':1}))
+    with pytest.raises(ValueError,match='invalid image policy'):jobs.policy(pp)

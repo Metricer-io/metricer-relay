@@ -6,9 +6,24 @@ import os
 import time
 from pathlib import Path
 from . import jobs, provider, render
-from .. import dispatch
+from .. import __version__, dispatch
 
 KEYS={'caller','design_job_id','design_sha256','slide_index','slide','policy_sha256','model','image_id','manifest_hash','created_at'}
+BACKGROUND_SUFFIX={b'\x89PNG':'png',b'\xff\xd8\xff':'jpg',b'RIFF':'webp'}
+
+
+class PolicyMismatch(ValueError):
+    pass
+
+
+def failure(e: Exception) -> tuple[str, str]:
+    """Safe category and caller-visible detail. Provider text and private paths stay in operator evidence."""
+    if isinstance(e,render.CompositionError):return e.category,str(e)
+    if isinstance(e,provider.ImageWorkerTimeout):return 'timeout','the image provider did not finish within 300 seconds'
+    if isinstance(e,provider.ImageWorkerError):return 'provider_failure','the image provider did not return a usable image'
+    if isinstance(e,PolicyMismatch):return 'policy_mismatch',str(e)
+    return 'internal_error','unexpected worker failure ('+type(e).__name__+')'
+
 
 class ImageDispatcher:
     def __init__(self,cfg,policy_path:Path):
@@ -36,24 +51,27 @@ class ImageDispatcher:
             queue=Path(p['queue_dir']);dispatch._trusted_dirs(queue,p['endpoint_uid'])
             raw=dispatch._owned_file(queue/(iid+'.json'),p['endpoint_uid'],128_000)
             req=json.loads(raw);result['request_sha256']=jobs.digest(raw)
-            if not isinstance(req,dict) or set(req)!=KEYS:raise ValueError('invalid image request shape')
+            if not isinstance(req,dict) or set(req)!=KEYS:raise PolicyMismatch('invalid image request shape')
             result.update(caller=req['caller'],manifest_hash=req['manifest_hash'])
             if req['image_id']!=iid or req['caller']!=p['caller'] or req['policy_sha256']!=ph or req['model']!=p['model']:
-                raise ValueError('image request differs from the reviewed policy')
+                raise PolicyMismatch('image request differs from the reviewed policy')
             body={k:v for k,v in req.items() if k not in ('manifest_hash','created_at')}
-            if jobs.digest(jobs.canonical(body))!=req['manifest_hash']:raise ValueError('image manifest mismatch')
+            if jobs.digest(jobs.canonical(body))!=req['manifest_hash']:raise PolicyMismatch('image manifest mismatch')
             if isinstance(req['created_at'],bool) or not isinstance(req['created_at'],(int,float)) or not 0<=time.time()-req['created_at']<=900:
-                raise ValueError('image request expired')
+                raise PolicyMismatch('image request expired')
             if jobs.digest(Path(provider.__file__).read_bytes())!=p['provider_sha256'] or jobs.digest(Path(render.__file__).read_bytes())!=p['renderer_sha256']:
-                raise ValueError('image provider/compositor changed after policy review')
+                raise PolicyMismatch('image provider/compositor changed after policy review')
             registry=Path(p['asset_registry']);dispatch._trusted_dirs(registry.parent,0)
-            if jobs.digest(dispatch._owned_file(registry,0,128_000))!=p['asset_registry_sha256']:raise ValueError('asset registry changed')
+            if jobs.digest(dispatch._owned_file(registry,0,128_000))!=p['asset_registry_sha256']:raise PolicyMismatch('asset registry changed')
             assets=render.Assets.load(registry)
-            if set(p['asset_ids'])!=set(assets.entries):raise ValueError('reviewed asset catalog mismatch')
+            if set(p['asset_ids'])!=set(assets.entries):raise PolicyMismatch('reviewed asset catalog mismatch')
             slide=req['slide'];layout=render.layout_of(slide)
-            if any(a not in assets.entries for a in slide['required_asset_ids']):raise ValueError('original asset missing')
-            if layout!='p3-header' and any(a not in assets.entries for a in render.LAYOUT_ASSETS[layout]):raise ValueError('original asset missing')
-            if any(not isinstance(slide[k],str) or len(slide[k])>2000 for k in ('heading','description','cta','visual_direction')):raise ValueError('invalid slide text')
+            missing=[a for a in slide['required_asset_ids'] if a not in assets.entries]
+            if missing:raise render.CompositionError('original asset missing: '+','.join(missing),'missing_asset')
+            if any(not isinstance(slide[k],str) or len(slide[k])>2000 for k in ('heading','description','cta','visual_direction')):
+                raise render.CompositionError('invalid slide text')
+            # Every text block's glyphs against the registered fonts, before any provider call.
+            render.preflight(slide,assets)
             launched=state/'launched';launched.mkdir(mode=0o700,exist_ok=True)
             from ..usage_policy import allowance_problem, has_run_cap
             if has_run_cap(p):
@@ -64,7 +82,7 @@ class ImageDispatcher:
                 today=time.strftime('%Y-%m-%d',time.gmtime())
                 used_today=sum(t==float('inf') or time.strftime('%Y-%m-%d',time.gmtime(t))==today for t in timestamps)
                 problem=allowance_problem(p,len(timestamps),used_today)
-                if problem:raise ValueError('Relay image '+problem+'; no automatic retry')
+                if problem:raise PolicyMismatch('Relay image '+problem+'; no automatic retry')
             provider.require_provider_egress(self.cfg.container_helper_conf)
             ws=self.cfg.data_dir/'tasks'/iid;ws.mkdir(mode=0o700)
             (ws/'out').mkdir(mode=0o700);(ws/'assets').mkdir(mode=0o700)
@@ -85,15 +103,29 @@ class ImageDispatcher:
             render.render(blank.getvalue(),slide,assets,ws/'out'/'layout-preflight.png')
             jobs.write_new(launched/iid,str(time.time()).encode())
             background,evidence=await provider.run_image_turn(self.cfg.container_helper,self.cfg.container_helper_conf,iid,p['model'],prompt,refs,timeout=300)
+            # Keep the generated background privately (dispatcher only), so a render can be re-checked later.
+            kept='generated-background.'+next(s for sig,s in BACKGROUND_SUFFIX.items() if background.startswith(sig))
+            jobs.write_new(out/kept,background);os.chmod(out/kept,0o600)
             meta=render.render(background,slide,assets,out/'image.png')
             os.chmod(out/'image.png',0o640)
             result.update(state='succeeded',image_sha256=meta['sha256'],width=1080,height=1350,
                           selected_text=render.rendered_text(slide),model=p['model'],
                           usage=evidence['usage'],provider_evidence=evidence,composition=meta,review_status='draft for Jame review; not published')
+            result['report']={'report_version':render.REPORT_VERSION,
+                              'image':{'image_id':iid,'sha256':meta['sha256'],'bytes':(out/'image.png').stat().st_size,
+                                       'width':1080,'height':1350,'format':'PNG'},
+                              'identity':{'release_id':p.get('release_id','not recorded in the image policy'),'relay_version':__version__,
+                                          'renderer_sha256':p['renderer_sha256'],'provider_sha256':p['provider_sha256'],
+                                          'image_policy_sha256':ph,'asset_registry_sha256':p['asset_registry_sha256']},
+                              'source':{'design_job_id':req['design_job_id'],'design_sha256':req['design_sha256'],
+                                        'slide_index':req['slide_index'],'manifest_hash':req['manifest_hash']},
+                              'generated_background':{'sha256':evidence.get('image_sha256'),'retained_privately':True},
+                              'review_status':'draft for Jame review; not published'}
             if meta.get('review_warnings'):result['review_warnings']=meta['review_warnings']
         except Exception as e:
             # Never relay provider payloads or private paths into a public error.
-            result['error']='image worker failed closed ('+type(e).__name__+'); operator evidence required; not retried'
+            category,detail=failure(e)
+            result.update(error_category=category,error='image worker failed closed ('+category+'): '+detail[:600]+'; not retried')
             (out/'operator-error.txt').write_text(type(e).__name__+': '+str(e)[:1500]);os.chmod(out/'operator-error.txt',0o600)
         jobs.write_new(out/'result.json',jobs.canonical(result))
-        return {k:v for k,v in result.items() if k not in ('composition','provider_evidence')}
+        return {k:v for k,v in result.items() if k not in ('composition','provider_evidence','report')}
