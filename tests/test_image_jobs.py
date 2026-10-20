@@ -114,6 +114,18 @@ async def test_private_claim_is_once_and_rejects_wrong_caller_before_provider(im
     assert result['state']=='failed' and calls==[]
     assert await d.handle(r['image_id']) is None
 
+def test_generated_background_over_packet_limit_is_kept_private(tmp_path):
+    # Regression: a real background (>128 KB) went through the mailbox packet writer and failed after generation.
+    from metricer_relay import dispatch
+    from metricer_relay.images import dispatcher as module
+    background=b'\x89PNG\r\n\x1a\n'+os.urandom(200_000)
+    assert len(background)>dispatch.MAX_PACKET
+    kept=module.keep_background(tmp_path,background)
+    assert kept==tmp_path/'generated-background.png' and kept.read_bytes()==background
+    assert kept.stat().st_mode&0o777==0o600
+    with pytest.raises(FileExistsError):module.keep_background(tmp_path,background)
+    with pytest.raises(ValueError,match='image bound'):module.keep_background(tmp_path,b'\x89PNG'+bytes(module.provider.MAX_IMAGE))
+
 def seal(q,d,r,caller,**packet):
     row=q.owned(r['image_id'],caller);out=d['results']/r['image_id'];out.mkdir()
     (out/'result.json').write_text(json.dumps({'image_id':r['image_id'],'caller':caller,'request_sha256':row['request_sha256'],

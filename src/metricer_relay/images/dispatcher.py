@@ -25,6 +25,16 @@ def failure(e: Exception) -> tuple[str, str]:
     return 'internal_error','unexpected worker failure ('+type(e).__name__+')'
 
 
+def keep_background(out:Path,background:bytes)->Path:
+    """Private copy of the generated background: an image file, not a mailbox packet, so it is bounded by
+    MAX_IMAGE (not the 128 KB packet limit) and is dispatcher-only (0600) from creation, never overwritten."""
+    if not background or len(background)>provider.MAX_IMAGE:raise ValueError('generated background is empty or exceeds the image bound')
+    path=out/('generated-background.'+next(s for sig,s in BACKGROUND_SUFFIX.items() if background.startswith(sig)))
+    with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600),'wb') as f:
+        f.write(background);f.flush();os.fsync(f.fileno())
+    return path
+
+
 class ImageDispatcher:
     def __init__(self,cfg,policy_path:Path):
         self.cfg,self.path=cfg,policy_path
@@ -107,8 +117,7 @@ class ImageDispatcher:
             jobs.write_new(launched/iid,str(time.time()).encode())
             background,evidence=await provider.run_image_turn(self.cfg.container_helper,self.cfg.container_helper_conf,iid,p['model'],prompt,refs,timeout=300)
             # Keep the generated background privately (dispatcher only), so a render can be re-checked later.
-            kept='generated-background.'+next(s for sig,s in BACKGROUND_SUFFIX.items() if background.startswith(sig))
-            jobs.write_new(out/kept,background);os.chmod(out/kept,0o600)
+            keep_background(out,background)
             meta=render.render(background,slide,assets,out/'image.png')
             os.chmod(out/'image.png',0o640)
             result.update(state='succeeded',image_sha256=meta['sha256'],width=1080,height=1350,
