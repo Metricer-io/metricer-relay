@@ -162,3 +162,45 @@ async def test_image_file_is_the_exact_owner_scoped_original_as_a_resource(make_
             await client.read_resource(f"relay://images/{other}/image.png")
         with pytest.raises(Exception):
             await client.read_resource("relay://images/../../etc/passwd/image.png")
+
+
+async def test_discovery_trace_logs_only_sanitized_tools_list_fields(make_cfg, tmp_path, monkeypatch, capsys):
+    import json
+    import time
+    from metricer_relay import discovery_log
+    token, line = new_token_line("trace-probe")
+    tf = tmp_path / "tokens.txt"
+    tf.write_text(line + "\n")
+    monkeypatch.setenv(discovery_log.ENV, "x")  # malformed: off
+    assert discovery_log.window({discovery_log.ENV: "x"}) is None
+    assert discovery_log.window({discovery_log.ENV: str(time.time() + 49 * 3600)}) is None  # over 48 h: off
+    assert discovery_log.window({discovery_log.ENV: str(time.time() - 1)}) is None  # expired: off
+    monkeypatch.setenv(discovery_log.ENV, str(time.time() + 600))
+    port = _free_port()
+    mcp = build_server(make_cfg(token_file=tf, http_port=port), http_auth=True)
+    server = uvicorn.Server(uvicorn.Config(mcp.http_app(path="/mcp"), host="127.0.0.1", port=port, log_level="warning", lifespan="on"))
+    task = asyncio.create_task(server.serve())
+    secret = "argument-value-never-logged"
+    try:
+        for _ in range(100):
+            if server.started:
+                break
+            await asyncio.sleep(0.05)
+        async with Client(f"http://127.0.0.1:{port}/mcp", auth=token) as client:
+            listed = sorted(t.name for t in await client.list_tools())
+            with pytest.raises(ToolError):
+                await client.call_tool("inspect_context", {"task_id": secret})
+    finally:
+        server.should_exit = True
+        await task
+    err = capsys.readouterr().err
+    records = [json.loads(l) for l in err.splitlines() if '"relay.discovery.tools_list"' in l]
+    # Two genuine tools/list requests: the explicit one, and the one FastMCP's client sends before tools/call.
+    assert len(records) == 2
+    r = records[0]
+    assert records[1]["tools"] == r["tools"]
+    assert set(r) == {"event", "at", "client_id", "scopes", "path", "tool_count", "tools"}
+    assert r["client_id"] == "trace-probe" and r["scopes"] == ["relay"] and r["path"] == "/mcp"
+    assert r["tools"] == listed and r["tool_count"] == len(listed)
+    for leaked in (token, secret, "Bearer", "authorization", "Authorization"):
+        assert leaked not in err
