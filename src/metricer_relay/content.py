@@ -23,7 +23,7 @@ ROLE_PURPOSES = {
     "jp": "Draft numbered copy options, two distinct three-line captions and separate hashtag sets. Do not pick a winner or generate an image.",
     "garyvee": "Prepare a design brief from the selected copy and visual idea. Preserve that copy verbatim. Return no images or invented asset URLs; report missing original assets.",
     "jame-preneur": "Draft a truthful personal story and platform captions using only supplied incidents. Do not manufacture autobiography, emotions, dialogue or expertise.",
-    "gusten": "Build a local design preview of the selected funnel structure and copy under out/build/ (Relay renders the desktop and mobile screenshots after you finish), "
+    "gusten": "Build a local design preview of the selected funnel structure and copy under out/build/ (Relay seals the files; screenshots are optional), "
               "map every block to a native GHL element and report QA. Never publish; the final page is assembled with native GHL elements by a separate human step.",
 }
 

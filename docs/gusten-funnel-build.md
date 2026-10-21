@@ -38,8 +38,8 @@ Unlisted, expired, revoked, modified, traversing or symlinked files return 404. 
 URLs include a random 256-bit secret. Request access logging is disabled; keep proxy access logging off
 for this hostname. Responses set no-store, no-referrer, noindex, nosniff and a restrictive CSP.
 
-The trusted outer page embeds the generated page with `sandbox="allow-scripts"`, without
-allow-same-origin, forms, popups or top navigation. Its CSP restricts frames to this preview host. The
+The trusted outer page embeds the generated page with `sandbox="allow-scripts allow-forms"`, without
+allow-same-origin, popups or top navigation. allow-forms permits local submit events; form-action none still blocks network submissions. Its CSP restricts frames to this preview host. The
 child CSP denies connections, forms, nested frames and external resources; local scripts/styles/assets
 work. This is for static builds with local JS, not a backend application or a production booking form.
 

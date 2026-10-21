@@ -95,7 +95,7 @@ def test_preview_has_sandbox_and_blocks_external_effects(tmp_path):
     token = urlsplit(result["url"]).path.split("/")[2]
     client = TestClient(previews.app(tmp_path / "exports"))
     outer = client.get(urlsplit(result["url"]).path)
-    assert 'sandbox="allow-scripts"' in outer.text
+    assert 'sandbox="allow-scripts allow-forms"' in outer.text
     assert "frame-src 'self'" in outer.headers["content-security-policy"]
     child = client.get(f"/files/{token}/index.html")
     csp = child.headers["content-security-policy"]

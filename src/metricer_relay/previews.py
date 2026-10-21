@@ -33,7 +33,7 @@ HEADERS = {
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     # Opaque origin: no cookies/storage/service workers shared with Relay or other previews.
     # Local JS interactions work; live requests, forms, embeds and popups do not.
-    "Content-Security-Policy": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; "
+    "Content-Security-Policy": "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'self' 'unsafe-inline'; "
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'none'; "
     "form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
     # Opaque sandbox origins need CORS for local module scripts and fonts. No credentialed CORS.
@@ -204,7 +204,7 @@ def app(root: Path):
                 'flex-direction:column}header{font:12px system-ui;padding:8px 12px;background:#171322;color:white}'
                 'iframe{border:0;flex:1;width:100%}</style></head><body>'
                 '<header>Draft preview · interactions are local only</header>'
-                f'<iframe title="Landing page preview" sandbox="allow-scripts" '
+                f'<iframe title="Landing page preview" sandbox="allow-scripts allow-forms" '
                 f'src="/files/{token}/index.html"></iframe></body></html>')
         return Response(html, media_type="text/html", headers=headers)
 
