@@ -257,12 +257,12 @@ def test_listed_files_must_exist_match_and_not_be_symlinks(tmp_path):
 # --- gate -------------------------------------------------------------------------------------
 
 async def test_gusten_requires_claude_and_jp_still_requires_codex(make_svc, gusten_root):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake")
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True)
     with pytest.raises(RelayError, match="gusten requires worker='claude'"):
         submit_gusten(svc, worker="codex")
     with pytest.raises(RelayError, match="output_contract"):
         submit_gusten(svc, output_contract="russell_strategy_v1")
-    jp = make_svc(context_root=ROOT / "contexts/content-synthetic", claude_backend="fake", data_dir=gusten_root.parent / "jp-data")
+    jp = make_svc(context_root=ROOT / "contexts/content-synthetic", claude_backend="fake", build_screenshots=True, data_dir=gusten_root.parent / "jp-data")
     with pytest.raises(RelayError, match="currently require"):
         jp.submit_task(relay_opt_in=True, role_id="jp", worker="claude", objective="x",
                        context_ids=["jp.instruction.synthetic"], output_contract="jp_copy_v1",
@@ -286,7 +286,7 @@ async def test_real_gusten_run_is_blocked(make_svc, gusten_root, tmp_path):
 # --- offline round trip -----------------------------------------------------------------------
 
 async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_root):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake")
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True)
     tid, jid, m = await run_gusten(svc)
     assert m["manifest"]["output_contract"] == GUSTEN_CONTRACT and "ROLE_ID: gusten" in m["manifest"]["prompt_preview"]
     assert svc.get_status(jid, "test")["state"] == "succeeded"
@@ -342,12 +342,11 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
                                          ("gusten_bad_hash", "build_files.1.sha256: extra_forbidden"),
                                          ("gusten_escape", "plain relative files"),
                                          ("gusten_preview_planted", "only Relay renders the screenshots"),
-                                         ("gusten_preview_fail", "build preview failed: the browser could not render"),
                                          ("gusten_preview_wrong_size", "not a 390x844 PNG"),
                                          ("gusten_preview_not_png", "not a 390x844 PNG"),
                                          ("gusten_preview_symlink", "symlink")])
 async def test_bad_builds_are_output_invalid(make_svc, gusten_root, mode, needle):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode=mode)
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True, fake_mode=mode)
     _, jid, _ = await run_gusten(svc)
     res = svc.get_result(jid, "test")
     assert res["state"] == "output_invalid" and needle in res["error"], res
@@ -356,7 +355,7 @@ async def test_bad_builds_are_output_invalid(make_svc, gusten_root, mode, needle
 
 
 async def test_blocked_build_succeeds_with_nothing_to_serve(make_svc, gusten_root):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode="gusten_blocked")
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True, fake_mode="gusten_blocked")
     _, jid, _ = await run_gusten(svc)
     res = svc.get_result(jid, "test")
     assert res["state"] == "succeeded" and res["summary"]["status"] == "blocked" and res["summary"]["missing_inputs"]
@@ -366,7 +365,7 @@ async def test_blocked_build_succeeds_with_nothing_to_serve(make_svc, gusten_roo
 
 
 async def test_russell_jobs_have_no_build_files(make_svc):
-    svc = make_svc(claude_backend="fake")
+    svc = make_svc(claude_backend="fake", build_screenshots=True)
     tid = submit(svc, key="russell-build-01", ids=(INSTR, FACTS), worker="claude")
     m = svc.inspect_context(tid, "test")
     j = await svc.start_job(tid, m["manifest_hash"], "test")
@@ -377,7 +376,7 @@ async def test_russell_jobs_have_no_build_files(make_svc):
 
 
 async def test_build_files_over_mcp(make_cfg, gusten_root):
-    async with Client(build_server(make_cfg(context_root=gusten_root, claude_backend="fake"))) as client:
+    async with Client(build_server(make_cfg(context_root=gusten_root, claude_backend="fake", build_screenshots=True))) as client:
         sub = (await client.call_tool("submit_task", {
             "relay_opt_in": True, "role_id": "gusten", "worker": "claude", "objective": "Synthetic funnel build test only",
             "context_ids": IDS, "output_contract": GUSTEN_CONTRACT, "idempotency_key": "mcp-gusten-01"})).data
@@ -453,7 +452,7 @@ async def test_manifest_records_the_gusten_argv_and_stays_blocked(make_svc, gust
     m = svc.inspect_context(submit_gusten(svc, "gusten-argv-001"), "test")
     cmd = m["manifest"]["worker_command"]
     assert "--allowedTools" in cmd and "build_files" in cmd[cmd.index("--json-schema") + 1]
-    assert "relay-build-preview (fixed argv, no worker arguments" in m["manifest"]["build_preview"]
+    assert m["manifest"]["build_preview"] == {"screenshots_optional": True, "capture_screenshots": False, "files_sealed_by_relay": True}
     assert not m["ready"]
 
 
@@ -474,7 +473,7 @@ def test_preview_command_is_fixed_and_takes_nothing_from_the_worker(make_cfg, tm
             preview_command(cfg, tmp_path / "data" / "tasks" / "../etc")
     with pytest.raises(ValueError, match="linux-container"):  # no browser on the Mac: a real build cannot render there
         preview_command(_real_cfg(make_cfg, tmp_path), ws)
-    fake = make_cfg(claude_backend="fake")
+    fake = make_cfg(claude_backend="fake", build_screenshots=True)
     assert preview_command(fake, ws)[0][-3:] == ["--build-preview", "--mode", fake.fake_mode]
 
 
@@ -524,7 +523,7 @@ def test_a_gusten_cli_offering_bash_is_output_invalid():
                                          ("gusten_bash", "tool_use:Bash"),
                                          ("gusten_stray_write", "out/notes.sh; only out/build/ and out/preview/")])
 async def test_tools_or_writes_outside_the_build_are_output_invalid(make_svc, gusten_root, mode, needle):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode=mode)
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True, fake_mode=mode)
     _, jid, _ = await run_gusten(svc)
     res = svc.get_result(jid, "test")
     assert res["state"] == "output_invalid" and needle in res["error"], res

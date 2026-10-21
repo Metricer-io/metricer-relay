@@ -350,7 +350,7 @@ class LocalPreviewQA(Strict):
     buttons: Annotated[list[ButtonCheck], Field(max_length=30)]
     ctas: Annotated[list[ButtonCheck], Field(max_length=30)]
     viewport_checks: ViewportChecks
-    overall: Literal["pass", "fail", "blocked"]
+    overall: Literal["pass", "fail", "blocked", "not_run"]
 
 
 GHL_UNVERIFIED = "unverified"
@@ -384,8 +384,10 @@ class GustenWorkerBuild(BaseDraft):
             raise ValueError("draft build requires out/build/index.html as a listed build file and the local preview")
         if not self.ghl_assembly or not qa.ctas:
             raise ValueError("draft build requires a GHL assembly map and at least one CTA in QA")
-        if qa.overall == "blocked" or any(v.result == "not_run" for v in vp):
-            raise ValueError("draft build must report pass or fail for QA and both viewports")
+        if qa.overall == "blocked":
+            raise ValueError("draft build cannot report blocked QA")
+        if any(v.result == "not_run" for v in vp) and qa.overall == "pass":
+            raise ValueError("unobserved viewport checks cannot make local QA pass")
         failed = (any(b.planned_ghl_element != "Button" for b in qa.buttons + qa.ctas)
                   or any(not f.required_ok for f in qa.forms) or any(v.result == "fail" for v in vp))
         if failed and qa.overall != "fail":
@@ -405,6 +407,8 @@ class GustenBuild(GustenWorkerBuild):
         if self.status == "blocked":
             if shots:
                 raise ValueError("blocked build must contain no screenshots")
+            return self
+        if not shots:  # Live preview builds do not require screenshots.
             return self
         if sorted(s.viewport for s in shots) != ["desktop", "mobile"]:
             raise ValueError("draft build requires one desktop and one mobile screenshot")
@@ -516,7 +520,7 @@ def verify_build_files(workspace, obj: GustenBuild) -> None:
             raise BuildFileError(f"screenshot {s.path}: not a {s.width}x{s.height} PNG")
 
 
-def seal_build(workspace, worker: GustenWorkerBuild) -> GustenBuild:
+def seal_build(workspace, worker: GustenWorkerBuild, *, screenshots: bool = True) -> GustenBuild:
     """The stored draft: the worker's answer plus what Relay measures itself after the worker and the preview
     step have exited. Every listed out/build/ file (the contract confines paths there) is read without
     following symlinks and its sha256 and bytes recorded; then the screenshots Relay rendered into
@@ -529,7 +533,7 @@ def seal_build(workspace, worker: GustenWorkerBuild) -> GustenBuild:
         raw = read_build_file(workspace, f["path"])
         f.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
     shots = []
-    if worker.status == "draft":
+    if screenshots and worker.status == "draft":
         for viewport, (width, height) in VIEWPORTS.items():
             path = f"out/preview/{viewport}.png"
             raw = read_build_file(workspace, path)

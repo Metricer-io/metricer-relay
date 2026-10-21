@@ -22,7 +22,7 @@ from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .content import (BUILD_ROLE_CONTRACTS, GUSTEN_CONTRACT, IMAGE_SUFFIXES, ROLE_CONTRACTS, BuildFileError,
-                      check_out_tree, read_build_file, seal_build, verify_build_files)
+                      GustenBuild, check_out_tree, read_build_file, seal_build, verify_build_files)
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
@@ -297,13 +297,21 @@ class TaskService:
                 out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"], worker_output=gusten)
                 if gusten:
                     check_out_tree(ws, preview=False)  # the worker may write out/build/ only
-                    if out.status == "draft":
-                        if await self._build_preview(ws, cancel):
+                    captured = False
+                    if out.status == "draft" and self.cfg.build_screenshots:
+                        try:
+                            cancelled = await self._build_preview(ws, cancel)
+                            captured = True
+                        except BuildFileError as error:
+                            notes.append(f"Optional screenshots unavailable: {error}")
+                            cancelled = False
+                        if cancelled:
                             self.store.finish_job(job_id, "cancelled", error="cancelled by caller during the build preview; partial output preserved",
                                                   result={"artifacts": arts, "notes": notes}, **base)
                             return
-                        notes.append("screenshots rendered by Relay (relay-build-preview) after the worker exited")
-                    out = seal_build(ws, out)  # Relay hashes every build file and screenshot itself
+                        if captured:
+                            notes.append("screenshots rendered by Relay after the worker exited")
+                    out = seal_build(ws, out, screenshots=captured)  # Relay hashes every build file and screenshot itself
                     check_out_tree(ws)
                     verify_build_files(ws, out)
             except (ContractViolation, BuildFileError) as e:
@@ -386,11 +394,39 @@ class TaskService:
                 extra["build_file_index_error"] = str(e)
             # Never from the worker: only a recorded browser validation of the GHL page can change it.
             extra["ghl_acceptance"] = ghl_acceptance.read(self.cfg, self.store, j)
+            if self.cfg.preview_root is not None:
+                from .previews import links
+                extra["live_previews"] = links(self.cfg.preview_root, self.cfg.preview_base_url, caller, job_id)
         return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"], **extra,
                 "summary": res.get("summary"), "artifacts": res.get("artifacts", []), "notes": res.get("notes", []),
                 "model": res.get("model"),
                 "usage": j["usage"] if j["usage"] is not None else "unknown",
                 "review_status": "draft, pending Russell/Jame review" if j["state"] == "succeeded" else None}
+
+    def publish_build_preview(self, job_id: str, caller: str, preview_id: str | None = None) -> dict:
+        from . import previews
+        if self.cfg.preview_root is None:
+            raise RelayError("live preview hosting is not configured")
+        j = self._job(job_id, caller)
+        task = self.store.get_task(j["task_id"])
+        if task["output_contract"] != GUSTEN_CONTRACT:
+            raise RelayError("only Gusten build jobs have live previews")
+        text, digest = self._pinned_draft(j, 0)
+        try:
+            draft = GustenBuild.model_validate_json(text)
+            return previews.publish(self.cfg.preview_root, self.cfg.preview_base_url, caller, job_id,
+                                    digest, self.workspace(j["task_id"]), draft, preview_id)
+        except (ValueError, OSError) as error:
+            raise RelayError(f"preview not published: {error}") from None
+
+    def revoke_build_preview(self, preview_id: str, caller: str) -> dict:
+        from . import previews
+        if self.cfg.preview_root is None:
+            raise RelayError("live preview hosting is not configured")
+        try:
+            return previews.revoke(self.cfg.preview_root, preview_id, caller)
+        except (ValueError, OSError) as error:
+            raise RelayError(f"preview not revoked: {error}") from None
 
     def get_full_draft(self, job_id: str, caller: str, offset: int = 0) -> dict:
         """The complete validated draft of the caller's own succeeded job, one bounded page at a time.

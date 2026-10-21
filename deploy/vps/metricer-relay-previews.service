@@ -1,0 +1,33 @@
+[Unit]
+Description=Metricer isolated draft preview file server
+After=network-online.target
+
+[Service]
+User=relay-preview
+Group=relay-preview
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONPATH=/opt/metricer-relay-previews/app/src
+ExecStart=/opt/metricer-relay/venv/bin/python -m metricer_relay.previews --root /srv/metricer-relay-previews/data serve --port 8767
+Restart=on-failure
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+InaccessiblePaths=/srv/metricer-relay /srv/metricer-relay-it /etc/metricer-relay /var/lib/metricer-relay
+ReadOnlyPaths=/srv/metricer-relay-previews/data
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

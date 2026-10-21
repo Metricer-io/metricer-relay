@@ -30,7 +30,7 @@ def _report(job_id, draft_sha, **kw):
 
 
 async def test_ghl_acceptance_is_set_only_by_a_recorded_browser_report(make_svc, gusten_root):
-    svc = make_svc(context_root=gusten_root, claude_backend="fake")
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", build_screenshots=True)
     tid, jid, _ = await run_gusten(svc)
     res = svc.get_result(jid, "test")
     assert res["ghl_acceptance"]["status"] == "unverified" and "problem" not in res["ghl_acceptance"]
@@ -140,7 +140,7 @@ async def _endpoint_job(make_svc, tmp_path, path, box):
 
 async def _private_build(make_svc, gusten_root, tmp_path):
     """What the dispatcher's own (fake Claude) job leaves in its job folder."""
-    priv = make_svc(data_dir=tmp_path / "private", context_root=gusten_root, claude_backend="fake")
+    priv = make_svc(data_dir=tmp_path / "private", context_root=gusten_root, claude_backend="fake", build_screenshots=True)
     ptid, pjid, _ = await run_gusten(priv, caller="dispatch:x")
     raw = (priv.workspace(ptid) / "out/strategy.json").read_bytes()
     return priv.workspace(ptid), raw

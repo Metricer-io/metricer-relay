@@ -131,6 +131,9 @@ class RelayConfig:
     content_dispatch_dir: Path | None = None
     content_policy: Path | None = None
     image_policy: Path | None = None
+    preview_root: Path | None = None
+    preview_base_url: str | None = None
+    build_screenshots: bool = False  # optional; live preview never requires a renderer
     limits: Limits = field(default_factory=Limits)
 
     def __post_init__(self) -> None:
@@ -195,6 +198,17 @@ class RelayConfig:
         if self.oauth is not None and (self.worker != "fake" or self.claude_backend != "off"):
             # The OAuth endpoint is for the Grokbot integration test: fake worker only.
             raise ConfigError("[oauth] is allowed only with worker = 'fake' and [claude] backend = 'off'")
+        if type(self.build_screenshots) is not bool:
+            raise ConfigError("[preview] capture_screenshots must be boolean")
+        if (self.preview_root is None) != (self.preview_base_url is None):
+            raise ConfigError("[preview] needs both root and base_url")
+        if self.preview_root is not None:
+            from .previews import validate_base_url
+            if not self.preview_root.is_absolute():
+                raise ConfigError("[preview] root must be absolute")
+            validate_base_url(self.preview_base_url)
+            if self.oauth is not None and self.preview_base_url.rstrip("/") == self.oauth.base_url.rstrip("/"):
+                raise ConfigError("preview hosting must use a separate origin from Relay OAuth")
         if not _is_loopback(self.http_host):
             # No public exposure in this milestone.
             raise ConfigError("http_host must be a loopback address (127.0.0.1 or ::1)")
@@ -272,6 +286,9 @@ def load_config(path: Path) -> RelayConfig:
         content_dispatch_dir=p("mailbox", dispatch),
         content_policy=p("policy", dispatch),
         image_policy=p("policy", raw.get("images", {})),
+        preview_root=p("root", raw.get("preview", {})),
+        preview_base_url=raw.get("preview", {}).get("base_url"),
+        build_screenshots=raw.get("preview", {}).get("capture_screenshots", False),
     )
 
 

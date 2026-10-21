@@ -6,9 +6,8 @@ gusten-funnel-build-orchestrator, taste-skill and ui-ux-pro-max, with their
 METRICER-OVERRIDES. Use selected approved facts only.
 
 Write preview HTML/CSS/assets only under out/build/; you cannot run commands.
-After you finish, Relay renders out/build/index.html offline into one 1440x900
-desktop and one 390x844 mobile screenshot under out/preview/ and adds them
-itself. Map every block to a native GHL element. The final page is built
+Relay seals your files for a live draft preview; screenshots are optional and added
+by Relay only if available. Mark unobserved desktop/mobile checks not_run, never pass. Map every block to a native GHL element. The final page is built
 with native GHL elements by a separate human or browser step; this role never
 publishes and never calls or changes GHL.
 

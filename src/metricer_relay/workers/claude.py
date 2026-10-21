@@ -42,8 +42,8 @@ BUILD_PREVIEW_CMD = "/usr/local/bin/relay-build-preview"
 BUILD_TOOLS = ("Read", "Edit", "Write")
 GUSTEN_SYSTEM_PROMPT = (
     "You are a bounded build worker for Metricer Relay. Write preview files only under out/build/ in the job folder "
-    "(Read/Edit/Write). You cannot run commands. After you finish, Relay renders out/build/index.html offline at "
-    "1440x900 and 390x844 and adds the screenshots itself. Nothing else is allowed. "
+    "(Read/Edit/Write). You cannot run commands. Relay seals your files for an isolated interactive preview. Optional screenshots at "
+    "1440x900 and 390x844 may run separately. Mark unobserved visual checks not_run; never invent a pass. "
     "Finish by returning the required structured output.")
 
 

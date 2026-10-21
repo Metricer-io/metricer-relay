@@ -1,0 +1,22 @@
+# A separate origin: never serve generated HTML on the authenticated Relay origin.
+http:
+  routers:
+    metricer-relay-previews:
+      rule: "Host(`__PREVIEW_HOST__`)"
+      entryPoints:
+        - websecure
+      service: metricer-relay-previews
+      middlewares:
+        - metricer-preview-limit
+      tls:
+        certResolver: letsencrypt
+  middlewares:
+    metricer-preview-limit:
+      rateLimit:
+        average: 10
+        burst: 40
+  services:
+    metricer-relay-previews:
+      loadBalancer:
+        servers:
+          - url: "http://127.0.0.1:8767"

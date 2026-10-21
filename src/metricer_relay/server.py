@@ -22,7 +22,7 @@ from .service import RelayError, TaskService
 INSTRUCTIONS = (
     "Metricer Relay. Use only when Jame has explicitly opted a task into Relay. "
     "Flow: submit_task (relay_opt_in=true) -> inspect_context (review the manifest) -> "
-    "start_job with the inspected manifest_hash -> get_status -> get_result (get_full_draft for the complete draft; get_build_file for Gusten preview files). "
+    "start_job with the inspected manifest_hash -> get_status -> get_result (get_full_draft for the complete draft; get_build_file for Gusten preview files). For Gusten, publish_build_preview returns a secret review URL; pass its preview_id with a later job to update the same link. "
     "Each task runs at most once; nothing is retried. Results are drafts for human review. "
     "Tasks and jobs are visible only to the client that submitted them."
 )
@@ -159,6 +159,19 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
         """The complete validated draft for your own succeeded job, in pages of up to 12,000 characters.
         Join pages in order and check the sha256 (UTF-8 bytes) before using the draft. Drafts still need review."""
         return guarded(svc().get_full_draft, job_id, _caller(), offset)
+
+    @mcp.tool
+    def publish_build_preview(job_id: Annotated[str, Field(max_length=64)],
+                              preview_id: Annotated[str | None, Field(max_length=64)] = None) -> dict:
+        """Create a secret, expiring draft preview link from your validated Gusten build.
+        Pass its preview_id with a later job to update the SAME link. Anyone holding the link can view it.
+        Local interactions work; external requests and live submissions are blocked. No GHL publishing."""
+        return guarded(svc().publish_build_preview, job_id, _caller(), preview_id)
+
+    @mcp.tool
+    def revoke_build_preview(preview_id: Annotated[str, Field(max_length=64)]) -> dict:
+        """Immediately disable your draft preview link. Other callers cannot revoke it."""
+        return guarded(svc().revoke_build_preview, preview_id, _caller())
 
     @mcp.tool
     def get_build_file(job_id: Annotated[str, Field(max_length=64)],
