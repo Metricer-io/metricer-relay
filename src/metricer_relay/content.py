@@ -399,6 +399,29 @@ def read_build_file(workspace, path: str) -> bytes:
         raise BuildFileError(f"build file {path}: {e.reason}") from None
 
 
+RELAY_OUT_FILES = ("events.jsonl", "stderr_tail.txt", "last_message.json", "strategy.json")
+
+
+def check_out_tree(workspace) -> None:
+    """After a Gusten run, out/ may hold only Relay's own files plus out/build/ and out/preview/,
+    and those two may hold only regular files and folders (no symlinks, devices or fifos)."""
+    import os
+    import stat
+    from pathlib import Path
+    out = Path(workspace) / "out"
+    for entry in os.scandir(out):
+        if entry.name in RELAY_OUT_FILES and entry.is_file(follow_symlinks=False):
+            continue
+        if entry.name not in ("build", "preview") or not entry.is_dir(follow_symlinks=False):
+            raise BuildFileError(f"the worker wrote out/{entry.name}; only out/build/ and out/preview/ are allowed")
+        for root, dirs, files in os.walk(entry.path, followlinks=False):
+            for name in dirs + files:
+                mode = os.lstat(os.path.join(root, name)).st_mode
+                if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+                    rel = os.path.relpath(os.path.join(root, name), workspace)
+                    raise BuildFileError(f"{rel} is not a regular file or folder")
+
+
 def verify_build_files(workspace, obj: GustenBuild) -> None:
     """Every listed file exists in the job workspace with the listed hash; screenshots are PNGs of their viewport."""
     import hashlib

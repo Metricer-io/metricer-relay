@@ -8,6 +8,8 @@ Skill entries are task-specific excerpts only and must also name their skill, th
 the SHA-256 of the full source they were cut from:
  {"id":"jp.skill.hooks", "type":"skill", "path":"/absolute/excerpt.md", "source":"Hub skill v3",
   "skill":"JP Hook and Headline Rotation", "task":"social-copy", "excerpt":true, "excerpt_of_sha256":"<64 hex>"}
+Gusten (role "gusten", funnel-build skill excerpts) also needs at least one "reference" file: the
+approved Russell structure and/or JP copy it builds from. Gusten runs on the Claude worker only.
 No globbing, recursive discovery, approval or truncation. All selected text, skills included, counts toward 16k.
 """
 from __future__ import annotations
@@ -19,7 +21,7 @@ import shutil
 import tempfile
 from pathlib import Path
 
-from metricer_relay.content import EXCLUDED_SKILL_WORDS, ROLE_CONTRACTS, ROLE_SKILL_TASKS
+from metricer_relay.content import BUILD_ROLE_CONTRACTS, EXCLUDED_SKILL_WORDS, ROLE_CONTRACTS, ROLE_SKILL_TASKS
 from metricer_relay.config import Limits
 from metricer_relay.registry import ID_RE, load_registry
 
@@ -42,7 +44,8 @@ def check_skill_excerpt(role: str, entry: dict) -> None:
 
 def stage(selection: dict, destination: Path) -> dict:
     role = selection['role']
-    if role not in ROLE_CONTRACTS:
+    contracts = {**ROLE_CONTRACTS, **BUILD_ROLE_CONTRACTS}
+    if role not in contracts:
         raise ValueError('unsupported content role')
     # Resolve before inspecting ancestors: symlink aliases must not bypass this rule.
     destination = destination.expanduser().resolve()
@@ -89,6 +92,8 @@ def stage(selection: dict, destination: Path) -> dict:
     fact_type = 'personal_fact' if role == 'jame-preneur' else 'business_fact'
     if not any(e['type'] in ('instruction', 'skill') for e, _, _ in staged) or not any(e['type'] == fact_type for e, _, _ in staged):
         raise ValueError(f'select a role instruction/skill and {fact_type} sources for review')
+    if role in BUILD_ROLE_CONTRACTS and not any(e['type'] == 'reference' for e, _, _ in staged):
+        raise ValueError('select the approved Russell structure and JP copy as reference sources for a Gusten build')
     version = str(selection['version'])
     # Write privately and publish the complete draft atomically within its parent.
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -108,7 +113,8 @@ def stage(selection: dict, destination: Path) -> dict:
         raise
     skills = [{'id': e['id'], 'skill': e['skill'], 'task': e['task'], 'excerpt_of_sha256': e['excerpt_of_sha256'], 'chars': n}
               for e, _, n in staged if e['type'] == 'skill']
-    return {'role':role, 'output_contract':ROLE_CONTRACTS[role], 'context_ids':list(e['id'] for e,_,_ in staged), 'context_chars':chars,
+    return {'role':role, 'output_contract':contracts[role], 'worker':'claude' if role in BUILD_ROLE_CONTRACTS else 'codex',
+            'context_ids':list(e['id'] for e,_,_ in staged), 'context_chars':chars,
             'skill_excerpts': skills, 'status':'draft', 'runnable':False}
 
 

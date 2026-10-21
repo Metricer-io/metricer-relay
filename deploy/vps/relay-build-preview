@@ -1,0 +1,58 @@
+#!/bin/sh
+# relay-build-preview: the ONLY command a Gusten build worker may run (claude image, see
+# Dockerfile.worker). Takes no arguments. Renders /work/out/build/index.html offline with the
+# pinned headless browser at 1440x900 (desktop) and 390x844 (mobile) into /work/out/preview/,
+# then prints each build and preview file with its sha256 and bytes as JSON.
+#
+# The page is never opened as file://: a copy of out/build/ (regular files only) is served by
+# busybox httpd on 127.0.0.1, so the page cannot load other local files such as /claude-home.
+# Scripts are off, every non-loopback request goes to a dead proxy and no host name resolves.
+set -eu
+umask 077
+export PATH=/usr/bin:/bin
+BUILD=/work/out/build
+PREVIEW=/work/out/preview
+BROWSER=/opt/chrome-headless-shell/chrome-headless-shell
+PORT=8765
+
+fail() { echo "relay-build-preview: $*" >&2; exit 2; }
+[ $# -eq 0 ] || fail "takes no arguments"
+[ -d "$BUILD" ] && [ ! -L "$BUILD" ] || fail "out/build/ is missing"
+[ -f "$BUILD/index.html" ] && [ ! -L "$BUILD/index.html" ] || fail "out/build/index.html is missing"
+[ -z "$(find "$BUILD" ! -type f ! -type d)" ] || fail "out/build/ may hold only regular files and folders"
+[ -z "$(find "$BUILD" -mindepth 1 | sed 's|^/work/out/build/||' | grep -v '^[A-Za-z0-9._/-]*$' || true)" ] \
+  || fail "out/build/ names may use only letters, digits, . _ - and /"
+[ ! -L "$PREVIEW" ] || fail "out/preview/ is a symlink"
+mkdir -p "$PREVIEW"
+
+SCRATCH=$(mktemp -d)
+trap 'kill "$HTTPD" 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
+cp -R "$BUILD" "$SCRATCH/site"
+busybox httpd -f -p "127.0.0.1:$PORT" -h "$SCRATCH/site" &
+HTTPD=$!
+sleep 1
+
+shot() {  # <name> <width> <height>
+  rm -f "$PREVIEW/$1.png"
+  timeout 60 "$BROWSER" --headless --no-sandbox --disable-gpu --hide-scrollbars --no-first-run \
+    --disable-extensions --disable-sync --disable-background-networking --disable-component-update \
+    --disable-default-apps --mute-audio --blink-settings=scriptEnabled=false \
+    --proxy-server=http://127.0.0.1:9 \
+    --host-resolver-rules='MAP * ~NOTFOUND' \
+    --user-data-dir="$SCRATCH/profile-$1" --window-size="$2,$3" \
+    --screenshot="$PREVIEW/$1.png" "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 \
+    || fail "the browser could not render the $1 screenshot"
+  [ -f "$PREVIEW/$1.png" ] || fail "no $1 screenshot was written"
+}
+shot desktop 1440 900
+shot mobile 390 844
+
+# Hashes for the build's JSON: out/build/... then out/preview/...
+printf '{"files": ['
+sep=
+find "$BUILD" "$PREVIEW" -type f | sort | while IFS= read -r f; do
+  printf '%s{"path": "out/%s", "sha256": "%s", "bytes": %s}' "$sep" "${f#/work/out/}" \
+    "$(sha256sum "$f" | cut -d' ' -f1)" "$(stat -c %s "$f")"
+  sep=', '
+done
+printf ']}\n'

@@ -1,0 +1,10 @@
+Full offline suite after the Gusten fixes (branch feat/gusten-funnel-build, 2026-10-21)
+Command: .venv/bin/python -m pytest -q   (run once, macOS, fake workers only)
+
+passed:  391
+failed:  0
+skipped: 20   (skipped tests did not run; they are not counted as passed)
+warnings: 1   (FastMCPDeprecationWarning: ImageContent.mimeType in tests/test_gusten.py)
+
+Includes tests/test_mcp.py::test_no_tool_accepts_paths_commands_or_executables, unchanged and passing.
+No real Claude, Codex, GHL or network call was made.

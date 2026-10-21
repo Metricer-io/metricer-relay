@@ -22,6 +22,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..config import RelayConfig
+from ..output import CONTRACT_ID
 from .claude import claude_argv
 from .codex import codex_argv
 
@@ -42,13 +43,13 @@ def helper_backend(cfg: RelayConfig, worker: str) -> str:
     return "codex" if cfg.worker == "codex" else "fake"
 
 
-def inner_argv(cfg: RelayConfig, worker: str) -> list[str]:
+def inner_argv(cfg: RelayConfig, worker: str, contract: str = CONTRACT_ID) -> list[str]:
     """The worker argv as it runs inside the container (container paths only)."""
     b = helper_backend(cfg, worker)
     if b == "codex":
         return codex_argv(replace(cfg, codex_bin=CONTAINER_CODEX), WORK)
     if b == "claude":
-        return claude_argv(replace(cfg, claude_bin=CONTAINER_CLAUDE))
+        return claude_argv(replace(cfg, claude_bin=CONTAINER_CLAUDE), contract, WORK)
     script = CONTAINER_FAKE_CLAUDE if b == "claude-fake" else CONTAINER_FAKE
     return ["/usr/bin/python3", "-I", script, "--mode", cfg.fake_mode,
             "--output-last-message", str(WORK / "out" / "last_message.json")]
@@ -58,11 +59,11 @@ def _helper(cfg: RelayConfig, *args: str) -> list[str]:
     return [str(cfg.container_sudo), "-n", str(cfg.container_helper), *args]
 
 
-def container_command(cfg: RelayConfig, workspace: Path, worker: str) -> tuple[list[str], dict[str, str]]:
+def container_command(cfg: RelayConfig, workspace: Path, worker: str, contract: str = CONTRACT_ID) -> tuple[list[str], dict[str, str]]:
     task_id = workspace.name
     if not TASK_ID_RE.match(task_id):
         raise ValueError("unexpected task id for the container helper")
-    return (_helper(cfg, "run", task_id, helper_backend(cfg, worker), "--", *inner_argv(cfg, worker)),
+    return (_helper(cfg, "run", task_id, helper_backend(cfg, worker), "--", *inner_argv(cfg, worker, contract)),
             {"PATH": "/usr/bin:/bin"})
 
 
@@ -73,14 +74,14 @@ def _sha256(p: Path) -> str:
         return "unreadable"
 
 
-def container_policy(cfg: RelayConfig, worker: str) -> str:
+def container_policy(cfg: RelayConfig, worker: str, contract: str = CONTRACT_ID) -> str:
     """Deterministic description recorded in the manifest. If the helper or its config
     changes (image, mounts, network), the hash changes and inspected manifests go stale."""
     return json.dumps({
         "mechanism": "linux container via root-owned helper",
         "helper": str(cfg.container_helper), "helper_sha256": _sha256(cfg.container_helper),
         "helper_conf": str(cfg.container_helper_conf), "helper_conf_sha256": _sha256(cfg.container_helper_conf),
-        "inner_argv": inner_argv(cfg, worker),
+        "inner_argv": inner_argv(cfg, worker, contract),
     }, sort_keys=True, indent=2)
 
 

@@ -21,7 +21,7 @@ cp relay.example.toml relay.toml                     # then fill in placeholders
 
 ## MCP tools
 
-None of the task tools accepts a command, executable, argument list or credential. The only path accepted anywhere is `get_build_file`'s, and it must be one listed in that job's validated, hash-pinned draft.
+None of the task tools accepts a path, command, executable, argument list or credential. `get_build_file` takes a file index into the job's validated, hash-pinned draft, never a path.
 
 | Tool | What it does |
 |---|---|
@@ -31,7 +31,7 @@ None of the task tools accepts a command, executable, argument list or credentia
 | `get_status` | Returns the state, elapsed time, exit code, and usage (or `"unknown"`). |
 | `get_result` | Returns a bounded summary (flow, missing inputs, references, handoff, review notice) and artifact paths. It never returns the full artifact. |
 | `get_full_draft` | The complete validated draft of your own succeeded job, in 12,000-character pages, only while it matches its recorded SHA-256. |
-| `get_build_file` | One preview file from your own succeeded Gusten build (`gusten_funnel_build_v1`): HTML/CSS/text in 12,000-character pages, screenshots as the original PNG plus a base64 copy. Only paths listed in the validated draft, only while their SHA-256 matches. See `docs/gusten-funnel-build.md`. |
+| `get_build_file` | One preview file from your own succeeded Gusten build (`gusten_funnel_build_v1`): HTML/CSS/text in 12,000-character pages, screenshots as the original PNG plus a base64 copy. Takes a `file_index` from `get_result`'s `build_file_index` (no path), only while the file's SHA-256 matches. See `docs/gusten-funnel-build.md`. |
 | `cancel_job` | Kills the worker's whole process group. Partial events are kept. |
 
 **States:**

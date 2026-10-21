@@ -183,30 +183,37 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
     assert draft["complete"] and json.loads(draft["content"])["preview"]["local_preview_path"] == "out/build/index.html"
     ws = svc.workspace(tid)
 
-    meta, raw = svc.get_build_file(jid, "test", "out/build/index.html")
+    idx = {f["path"]: f["file_index"] for f in res["build_file_index"]}
+    assert idx == {"out/build/index.html": 0, "out/build/styles.css": 1, "out/preview/desktop.png": 2, "out/preview/mobile.png": 3}
+    meta, raw = svc.get_build_file(jid, "test", idx["out/build/index.html"])
     stored = (ws / "out/build/index.html").read_bytes()
     assert raw is None and meta["kind"] == "text" and meta["content"].encode() == stored
     assert meta["sha256"] == hashlib.sha256(stored).hexdigest() and meta["draft_sha256"] == draft["sha256"]
     for view, size in (("desktop", (1440, 900)), ("mobile", (390, 844))):
-        meta, raw = svc.get_build_file(jid, "test", f"out/preview/{view}.png")
+        meta, raw = svc.get_build_file(jid, "test", idx[f"out/preview/{view}.png"])
+        assert meta["path"] == f"out/preview/{view}.png"
         assert meta["kind"] == "image" and meta["mime_type"] == "image/png" and raw.startswith(b"\x89PNG")
         assert hashlib.sha256(raw).hexdigest() == meta["sha256"] == next(
             s["sha256"] for s in json.loads(draft["content"])["preview"]["screenshots"] if s["viewport"] == view)
         assert (int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")) == size
 
     with pytest.raises(RelayError, match="owner"):
-        svc.get_build_file(jid, "other-client", "out/build/index.html")
-    for unlisted in ("manifest.json", "out/strategy.json", "out/build/../manifest.json", "prompt.md"):
+        svc.get_build_file(jid, "other-client", 0)
+    for bad in (4, -1, 99, True, "0", "out/build/index.html", "manifest.json", None, 1.0):
         with pytest.raises(RelayError, match="not a validated build file"):
-            svc.get_build_file(jid, "test", unlisted)
+            svc.get_build_file(jid, "test", bad)
     with pytest.raises(RelayError, match="text files only"):
-        svc.get_build_file(jid, "test", "out/preview/mobile.png", 10)
+        svc.get_build_file(jid, "test", idx["out/preview/mobile.png"], 10)
     (ws / "out/build/styles.css").write_text("body{background:red}")
     with pytest.raises(RelayError, match="no longer matches"):
-        svc.get_build_file(jid, "test", "out/build/styles.css")
+        svc.get_build_file(jid, "test", idx["out/build/styles.css"])
     (ws / "out/preview/desktop.png").unlink()
     with pytest.raises(RelayError, match="no longer available"):
-        svc.get_build_file(jid, "test", "out/preview/desktop.png")
+        svc.get_build_file(jid, "test", idx["out/preview/desktop.png"])
+    strategy = ws / "out/strategy.json"  # a tampered draft pins nothing: no file is served
+    strategy.write_text(strategy.read_text().replace("out/build/styles.css", "out/build/stylez.css"))
+    with pytest.raises(RelayError, match="no longer matches the validated draft"):
+        svc.get_build_file(jid, "test", 0)
 
 
 @pytest.mark.parametrize("mode,needle", [("gusten_non_native", "overall must be fail"),
@@ -218,7 +225,7 @@ async def test_bad_builds_are_output_invalid(make_svc, gusten_root, mode, needle
     res = svc.get_result(jid, "test")
     assert res["state"] == "output_invalid" and needle in res["error"], res
     with pytest.raises(RelayError, match="only a succeeded job"):
-        svc.get_build_file(jid, "test", "out/build/index.html")
+        svc.get_build_file(jid, "test", 0)
 
 
 async def test_blocked_build_succeeds_with_nothing_to_serve(make_svc, gusten_root):
@@ -226,8 +233,9 @@ async def test_blocked_build_succeeds_with_nothing_to_serve(make_svc, gusten_roo
     _, jid, _ = await run_gusten(svc)
     res = svc.get_result(jid, "test")
     assert res["state"] == "succeeded" and res["summary"]["status"] == "blocked" and res["summary"]["missing_inputs"]
+    assert res["build_file_index"] == []
     with pytest.raises(RelayError, match="not a validated build file"):
-        svc.get_build_file(jid, "test", "out/build/index.html")
+        svc.get_build_file(jid, "test", 0)
 
 
 async def test_russell_jobs_have_no_build_files(make_svc):
@@ -237,7 +245,8 @@ async def test_russell_jobs_have_no_build_files(make_svc):
     j = await svc.start_job(tid, m["manifest_hash"], "test")
     await svc.wait(j["job_id"], "test")
     with pytest.raises(RelayError, match="no build files"):
-        svc.get_build_file(j["job_id"], "test", "out/build/index.html")
+        svc.get_build_file(j["job_id"], "test", 0)
+    assert "build_file_index" not in svc.get_result(j["job_id"], "test")
 
 
 async def test_build_files_over_mcp(make_cfg, gusten_root):
@@ -252,15 +261,162 @@ async def test_build_files_over_mcp(make_cfg, gusten_root):
             if st["state"] not in ("starting", "running"):
                 break
             await asyncio.sleep(0.1)
-        assert (await client.call_tool("get_result", {"job_id": job["job_id"]})).data["state"] == "succeeded"
-        html = json.loads((await client.call_tool("get_build_file", {"job_id": job["job_id"], "path": "out/build/index.html"})).content[0].text)
-        assert html["content"].startswith("<!doctype html>")
+        tool = next(t for t in await client.list_tools() if t.name == "get_build_file")
+        assert set(tool.input_schema["properties"]) == {"job_id", "file_index", "offset"}  # no path argument
+        res = (await client.call_tool("get_result", {"job_id": job["job_id"]})).data
+        assert res["state"] == "succeeded"
+        idx = {f["path"]: f["file_index"] for f in res["build_file_index"]}
+        html = json.loads((await client.call_tool("get_build_file", {"job_id": job["job_id"], "file_index": idx["out/build/index.html"]})).content[0].text)
+        assert html["content"].startswith("<!doctype html>") and html["path"] == "out/build/index.html"
         assert hashlib.sha256(html["content"].encode()).hexdigest() == html["sha256"]
-        res = await client.call_tool("get_build_file", {"job_id": job["job_id"], "path": "out/preview/mobile.png"})
+        res = await client.call_tool("get_build_file", {"job_id": job["job_id"], "file_index": idx["out/preview/mobile.png"]})
         meta, image, block = res.content
         meta, block = json.loads(meta.text), json.loads(block.text)
         assert image.type == "image" and image.mimeType == "image/png"
         assert base64.b64decode(image.data) == base64.b64decode(block["data"])
         assert hashlib.sha256(base64.b64decode(block["data"])).hexdigest() == meta["sha256"] == block["sha256"]
+        assert block["relay_file"] == "mobile.png" and block["path"] == "out/preview/mobile.png"
         with pytest.raises(ToolError, match="not a validated build file"):
-            await client.call_tool("get_build_file", {"job_id": job["job_id"], "path": "manifest.json"})
+            await client.call_tool("get_build_file", {"job_id": job["job_id"], "file_index": 4})
+        with pytest.raises(ToolError):
+            await client.call_tool("get_build_file", {"job_id": job["job_id"], "file_index": "out/build/index.html"})
+
+
+# --- real-run wiring (no CLI is run) ----------------------------------------------------------
+
+def _real_cfg(make_cfg, tmp_path):
+    return make_cfg(claude_backend="claude", claude_bin=Path("/opt/claude/bin/claude"),
+                    claude_config_dir=tmp_path / "relay-claude", claude_max_budget_usd=0.5)
+
+
+def test_claude_argv_passes_the_gusten_schema_and_confined_tools(make_cfg, tmp_path):
+    from metricer_relay.output import schema_for
+    from metricer_relay.workers.claude import BUILD_PREVIEW_CMD, claude_argv
+    from metricer_relay.workers.container import inner_argv
+    cfg = _real_cfg(make_cfg, tmp_path)
+    ws = tmp_path / "data" / "tasks" / "task_0123456789abcdef0123"
+    argv = claude_argv(cfg, GUSTEN_CONTRACT, ws)
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == json.loads(json.dumps(schema_for(GUSTEN_CONTRACT)))
+    assert argv[argv.index("--tools") + 1] == "Read,Edit,Write,Bash"
+    assert argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--permission-prompts") + 1] == "none"
+    assert argv[argv.index("--allowedTools") + 1:] == [f"Read(/{ws}/out/build/**)", f"Edit(/{ws}/out/build/**)",
+                                                       f"Bash({BUILD_PREVIEW_CMD})"]
+    for flag in ("--strict-mcp-config", "--safe-mode", "--restricted", "--no-session-persistence", "--disable-slash-commands"):
+        assert flag in argv
+    joined = " ".join(argv)
+    for forbidden in ("dangerously", "bypassPermissions", "--add-dir", "--mcp-config", "WebFetch", "WebSearch", "--resume"):
+        assert forbidden not in joined
+    inner = inner_argv(cfg, "claude", GUSTEN_CONTRACT)
+    assert inner[0] == "/usr/local/bin/claude" and "Edit(//work/out/build/**)" in inner and str(tmp_path) not in " ".join(inner)
+    # Russell keeps its tool-free argv and schema; a Gusten argv needs the job folder.
+    russell = claude_argv(cfg)
+    assert russell[russell.index("--tools") + 1] == "" and "--allowedTools" not in russell
+    assert json.loads(russell[russell.index("--json-schema") + 1]) == json.loads(json.dumps(schema_for("russell_strategy_v1")))
+    with pytest.raises(ValueError, match="job folder"):
+        claude_argv(cfg, GUSTEN_CONTRACT)
+
+
+async def test_manifest_records_the_gusten_argv_and_stays_blocked(make_svc, gusten_root, tmp_path):
+    cli = tmp_path / "claude-cli" / "claude"
+    cli.parent.mkdir()
+    cli.write_text("#!/bin/sh\nexit 1\n")
+    (tmp_path / "relay-claude").mkdir()
+    svc = make_svc(context_root=gusten_root, claude_backend="claude", claude_bin=cli, claude_config_dir=tmp_path / "relay-claude")
+    m = svc.inspect_context(submit_gusten(svc, "gusten-argv-001"), "test")
+    cmd = m["manifest"]["worker_command"]
+    assert "--allowedTools" in cmd and "build_files" in cmd[cmd.index("--json-schema") + 1]
+    assert not m["ready"]
+
+
+@pytest.mark.parametrize("name,inp,ok", [
+    ("Write", {"file_path": "/work/out/build/index.html"}, True),
+    ("Edit", {"file_path": "/work/out/build/css/site.css"}, True),
+    ("Read", {"file_path": "out/build/index.html"}, True),
+    ("Bash", {"command": "/usr/local/bin/relay-build-preview"}, True),
+    ("Write", {"file_path": "/work/out/build"}, False),
+    ("Write", {"file_path": "/work/out/strategy.json"}, False),
+    ("Write", {"file_path": "/work/out/build/../strategy.json"}, False),
+    ("Write", {"file_path": "/work/out/preview/desktop.png"}, False),
+    ("Read", {"file_path": "/claude-home/.credentials.json"}, False),
+    ("Write", {"file_path": "/work/out/buildx/a.html"}, False),
+    ("Bash", {"command": "/usr/local/bin/relay-build-preview; cat /claude-home/x"}, False),
+    ("Bash", {"command": "relay-build-preview"}, False),
+    ("WebFetch", {"url": "https://example.com"}, False),
+    ("Write", "not-a-dict", False),
+])
+def test_parser_allows_only_confined_build_tools(name, inp, ok):
+    from metricer_relay.workers.claude import ClaudeParser
+
+    def line(ev):
+        return (json.dumps(ev) + "\n").encode()
+    init = {"type": "system", "subtype": "init", "tools": ["StructuredOutput", "Read", "Edit", "Write", "Bash"], "mcp_servers": []}
+    call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
+    p = ClaudeParser(100_000, Path("/work"))
+    p.feed(line(init) + line(call))
+    p.finish()
+    assert (p.outcome().tool_items == {}) is ok
+    russell = ClaudeParser(100_000)  # no build folder: every tool is flagged
+    russell.feed(line(init) + line(call))
+    russell.finish()
+    assert russell.outcome().tool_items
+
+
+@pytest.mark.parametrize("mode,needle", [("gusten_bad_tool", "worker used tools"),
+                                         ("gusten_stray_write", "out/notes.sh; only out/build/ and out/preview/")])
+async def test_tools_or_writes_outside_the_build_are_output_invalid(make_svc, gusten_root, mode, needle):
+    svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode=mode)
+    _, jid, _ = await run_gusten(svc)
+    res = svc.get_result(jid, "test")
+    assert res["state"] == "output_invalid" and needle in res["error"], res
+
+
+def test_out_tree_refuses_symlinks_inside_the_build(tmp_path):
+    from metricer_relay.content import check_out_tree
+    ws, _ = built(tmp_path)
+    check_out_tree(ws)
+    (tmp_path / "secret").write_text("x")
+    (ws / "out/build/link.css").symlink_to(tmp_path / "secret")
+    with pytest.raises(BuildFileError, match="link.css is not a regular file"):
+        check_out_tree(ws)
+
+
+# --- staging and image ------------------------------------------------------------------------
+
+def test_staging_accepts_gusten_with_reference_sources(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("stage_gusten", ROOT / "scripts/stage_content_context.py")
+    m = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(m)
+    for name, text in (("role.md", "Gusten role"), ("facts.md", "Facts"), ("structure.md", "Russell structure"),
+                       ("skill.md", "Build skill excerpt")):
+        (tmp_path / name).write_text(text)
+    files = [{"id": "gusten.role", "type": "instruction", "path": str(tmp_path / "role.md"), "source": "Hub role v1"},
+             {"id": "gusten.facts", "type": "business_fact", "path": str(tmp_path / "facts.md"), "source": "Hub facts v1"},
+             {"id": "gusten.skill", "type": "skill", "path": str(tmp_path / "skill.md"), "source": "Hub skill v1",
+              "skill": "gusten-funnel-build-orchestrator", "task": "funnel-build", "excerpt": True, "excerpt_of_sha256": "a" * 64}]
+    with pytest.raises(ValueError, match="reference sources"):
+        m.stage({"role": "gusten", "version": "1", "files": files}, tmp_path / "pkg-a")
+    files.append({"id": "gusten.structure", "type": "reference", "path": str(tmp_path / "structure.md"), "source": "Russell draft v1"})
+    r = m.stage({"role": "gusten", "version": "1", "files": files}, tmp_path / "pkg-b")
+    assert r["output_contract"] == GUSTEN_CONTRACT and r["worker"] == "claude" and r["runnable"] is False
+    assert 'approval = "unreviewed"' in (tmp_path / "pkg-b" / "registry.toml").read_text()
+    files[2]["task"] = "social-copy"
+    with pytest.raises(ValueError, match="funnel-build"):
+        m.stage({"role": "gusten", "version": "1", "files": files}, tmp_path / "pkg-c")
+
+
+def test_claude_image_pins_the_headless_browser_and_preview_command():
+    text = (ROOT / "deploy/vps/Dockerfile.worker").read_text()
+    fetch = text.split("AS fetch-browser\n", 1)[1].split("FROM ", 1)[0]
+    assert "ARG CHROME_HEADLESS_VERSION\n" in fetch and "ARG CHROME_HEADLESS_SHA256\n" in fetch  # no default: fails closed
+    assert "sha256sum -c -" in fetch
+    claude = text.split("AS claude\n", 1)[1].split("FROM ", 1)[0]
+    assert "COPY --from=fetch-browser /opt/chrome-headless-shell /opt/chrome-headless-shell" in claude
+    assert "COPY --chmod=0755 deploy/vps/relay-build-preview /usr/local/bin/relay-build-preview" in claude
+    preview = (ROOT / "deploy/vps/relay-build-preview").read_text()
+    for needle in ('--window-size="$2,$3"', "shot desktop 1440 900", "shot mobile 390 844", "MAP * ~NOTFOUND",
+                   "--proxy-server=http://127.0.0.1:9", "scriptEnabled=false", 'busybox httpd -f -p "127.0.0.1:$PORT"'):
+        assert needle in preview, needle
+    assert "file://" not in preview.split("set -eu", 1)[1]  # the page is never opened from the filesystem
+    helper = (ROOT / "deploy/vps/relay-worker-run").read_text()
+    assert "--workdir /work --env CLAUDE_CONFIG_DIR=/claude-home" in helper

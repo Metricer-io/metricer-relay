@@ -174,7 +174,8 @@ run_flags() {  # <task_id> <task_dir> <family>
     printf '%s\n' --env "HTTPS_PROXY=$proxy" --env "https_proxy=$proxy" --env NO_PROXY= --env no_proxy=
   fi
   if [[ "$3" == claude ]]; then
-    printf '%s\n' --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp --env LANG=C.UTF-8 --env NO_COLOR=1 \
+    # --workdir: the CLI's project folder is the task folder (Gusten writes only out/build/ there).
+    printf '%s\n' --workdir /work --env CLAUDE_CONFIG_DIR=/claude-home --env CLAUDE_CODE_TMPDIR=/tmp --env LANG=C.UTF-8 --env NO_COLOR=1 \
       --env DISABLE_AUTOUPDATER=1 --env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
   else
     printf '%s\n' --env CODEX_HOME=/codex-home --env LANG=C.UTF-8 --env NO_COLOR=1

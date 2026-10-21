@@ -22,11 +22,11 @@ from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .content import (BUILD_ROLE_CONTRACTS, GUSTEN_CONTRACT, IMAGE_SUFFIXES, ROLE_CONTRACTS, BuildFileError,
-                      read_build_file, verify_build_files)
+                      check_out_tree, read_build_file, verify_build_files)
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
-from .workers import event_parser, sandboxed_command
+from .workers import event_parser, sandboxed_command, worker_workdir
 from .workers.process import run_process
 
 IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
@@ -150,7 +150,7 @@ class TaskService:
             s.manifest["isolation"]["network"] = "endpoint fake containers offline; authorized operator uses separate existing Claude worker network"
             s.manifest_hash = snap_mod.sha256(snap_mod.canonical(s.manifest))
             return s
-        argv, _, profile = sandboxed_command(self.cfg, self.workspace(task["id"]), task["worker"])
+        argv, _, profile = sandboxed_command(self.cfg, self.workspace(task["id"]), task["worker"], task["output_contract"])
         return snap_mod.build_snapshot(self.cfg, task, argv, profile)
 
     def inspect_context(self, task_id: str, caller: str) -> dict:
@@ -235,8 +235,8 @@ class TaskService:
             await dispatch.receive(self, job_id, task, s, ws, cancel)
             return
         lim = self.cfg.limits
-        argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"])
-        parser = event_parser(task["worker"], lim.max_event_line_bytes)
+        argv, env, _ = sandboxed_command(self.cfg, ws, task["worker"], task["output_contract"])
+        parser = event_parser(task["worker"], lim.max_event_line_bytes, task["output_contract"], worker_workdir(self.cfg, ws))
         events_path = ws / "out" / "events.jsonl"
 
         def started(pid: int) -> None:
@@ -292,6 +292,7 @@ class TaskService:
             try:
                 out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"])
                 if task["output_contract"] == GUSTEN_CONTRACT:
+                    check_out_tree(ws)
                     verify_build_files(ws, out)
             except (ContractViolation, BuildFileError) as e:
                 self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
@@ -344,7 +345,13 @@ class TaskService:
         if j["state"] in ACTIVE_STATES:
             raise RelayError(f"job is still {j['state']}; call get_status")
         res = j["result"] or {}
-        return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"],
+        extra = {}
+        if j["state"] == "succeeded" and self.store.get_task(j["task_id"])["output_contract"] == GUSTEN_CONTRACT:
+            try:  # what get_build_file(file_index) serves, from the hash-pinned draft
+                extra["build_file_index"] = build_file_list(json.loads(self._pinned_draft(j, 0)[0]))
+            except RelayError as e:
+                extra["build_file_index_error"] = str(e)
+        return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"], **extra,
                 "summary": res.get("summary"), "artifacts": res.get("artifacts", []), "notes": res.get("notes", []),
                 "model": res.get("model"),
                 "usage": j["usage"] if j["usage"] is not None else "unknown",
@@ -379,27 +386,27 @@ class TaskService:
             raise RelayError("the stored draft no longer matches the validated draft; not returned")
         return raw.decode("utf-8"), want
 
-    def get_build_file(self, job_id: str, caller: str, path: str, offset: int = 0) -> tuple[dict, bytes | None]:
-        """One preview file of the caller's own succeeded Gusten job: only a path listed in the validated
-        (hash-pinned) draft, only while its bytes still match. Text comes back in pages; images whole."""
+    def get_build_file(self, job_id: str, caller: str, file_index: int, offset: int = 0) -> tuple[dict, bytes | None]:
+        """One preview file of the caller's own succeeded Gusten job. No path is accepted: file_index picks an
+        entry of the validated (hash-pinned) draft's file list (build_files, then preview.screenshots), served
+        only while its bytes still match. Text comes back in pages; images whole."""
         j = self._job(job_id, caller)
         task = self.store.get_task(j["task_id"])
         if task["output_contract"] != GUSTEN_CONTRACT:
             raise RelayError("this job has no build files")
         text, draft_sha = self._pinned_draft(j, offset)
-        d = json.loads(text)
-        listed = {f["path"]: f["sha256"] for f in d["build_files"]}
-        listed.update({s["path"]: s["sha256"] for s in d["preview"]["screenshots"]})
-        if not isinstance(path, str) or path not in listed:
-            raise RelayError("path is not a validated build file or screenshot of this job")
+        files = build_file_list(json.loads(text))
+        if type(file_index) is not int or not 0 <= file_index < len(files):
+            raise RelayError(f"file_index is not a validated build file or screenshot of this job ({len(files)} listed)")
+        path, want = files[file_index]["path"], files[file_index]["sha256"]
         try:
             raw = read_build_file(self.workspace(j["task_id"]), path)
         except BuildFileError:
             raise RelayError("the build file is no longer available") from None
         digest = hashlib.sha256(raw).hexdigest()
-        if digest != listed[path]:
+        if digest != want:
             raise RelayError("the stored build file no longer matches the validated build; not returned")
-        meta = {"job_id": j["id"], "task_id": j["task_id"], "path": path, "sha256": digest, "bytes": len(raw),
+        meta = {"job_id": j["id"], "task_id": j["task_id"], "file_index": file_index, "path": path, "sha256": digest, "bytes": len(raw),
                 "draft_sha256": draft_sha, "review_status": "design preview only; not published, final page is built with native GHL elements"}
         fmt = IMAGE_SUFFIXES.get(Path(path).suffix.lower())
         if fmt:
@@ -445,6 +452,14 @@ class TaskService:
             fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
             os.close(self._lock_fd)
             self._lock_fd = None
+
+
+def build_file_list(draft: dict) -> list[dict]:
+    """The files get_build_file serves, in index order: build_files, then preview.screenshots."""
+    return ([{"file_index": i, "path": f["path"], "sha256": f["sha256"], "kind": "build_file"}
+             for i, f in enumerate(draft["build_files"])]
+            + [{"file_index": len(draft["build_files"]) + i, "path": s["path"], "sha256": s["sha256"], "kind": f"screenshot:{s['viewport']}"}
+               for i, s in enumerate(draft["preview"]["screenshots"])])
 
 
 def _page(text: str, offset: int, what: str) -> dict:

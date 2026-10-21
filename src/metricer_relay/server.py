@@ -162,16 +162,18 @@ def build_server(cfg: RelayConfig, *, http_auth: bool = False, service: TaskServ
 
     @mcp.tool
     def get_build_file(job_id: Annotated[str, Field(max_length=64)],
-                       path: Annotated[str, Field(max_length=220, description="A build_files or preview.screenshots path from the validated Gusten draft, e.g. out/build/index.html.")],
+                       file_index: Annotated[int, Field(ge=0, le=99, description="Index into the validated draft's file list "
+                                                        "(build_files, then preview.screenshots), as listed in get_result's build_file_index.")],
                        offset: Annotated[int, Field(ge=0, le=5_000_000, description="Character offset for text files; use next_offset from the previous page.")] = 0):
         """One preview file from your own succeeded Gusten build: text in pages of up to 12,000 characters,
         screenshots as the original PNG plus a base64 copy. Only listed, hash-matching files are served."""
         import base64
         import json
         from fastmcp.utilities.types import Image
-        metadata, raw = guarded(svc().get_build_file, job_id, _caller(), path, offset)
+        metadata, raw = guarded(svc().get_build_file, job_id, _caller(), file_index, offset)
         if raw is None:
             return metadata
+        path = metadata["path"]
         block = {"relay_file": Path(path).name, "job_id": job_id, "path": path, "mime_type": metadata["mime_type"],
                  "bytes": len(raw), "sha256": metadata["sha256"], "encoding": "base64", "data": base64.b64encode(raw).decode()}
         metadata["download"] = {"files": [{k: block[k] for k in ("relay_file", "bytes", "sha256")}],

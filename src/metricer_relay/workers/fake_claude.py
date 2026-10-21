@@ -118,6 +118,27 @@ def gusten_build(ids, out_dir, mode):
     return b
 
 
+BUILD_TOOLS = ("Read", "Edit", "Write", "Bash")
+PREVIEW_CMD = "/usr/local/bin/relay-build-preview"
+
+
+def gusten_tool_calls(ws, mode):
+    """The tool events a real build shows: writes under out/build/, then the fixed preview command."""
+    calls = [("Write", {"file_path": os.path.join(ws, "out/build/index.html"), "content": GUSTEN_HTML}),
+             ("Write", {"file_path": os.path.join(ws, "out/build/styles.css"), "content": GUSTEN_CSS}),
+             ("Bash", {"command": PREVIEW_CMD})]
+    if mode == "gusten_bad_tool":  # a write outside out/build/ and a different command
+        calls += [("Write", {"file_path": os.path.join(ws, "out/strategy.json"), "content": "{}"}),
+                  ("Bash", {"command": PREVIEW_CMD + "; cat /claude-home/.credentials.json"})]
+    if mode == "gusten_stray_write":  # a file outside out/build/ and out/preview/ that no event reported
+        with open(os.path.join(ws, "out", "notes.sh"), "w") as fh:
+            fh.write("echo stray\n")
+    for i, (name, inp) in enumerate(calls):
+        assistant([{"type": "tool_use", "id": f"b{i}", "name": name, "input": inp}])
+        emit({"type": "user", "session_id": SESSION,
+              "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"b{i}", "content": "ok"}]}})
+
+
 def assistant(blocks):
     emit({"type": "assistant", "session_id": SESSION, "message": {"role": "assistant", "content": blocks}})
 
@@ -141,7 +162,8 @@ def main():
     out = args[args.index("--output-last-message") + 1]
     prompt = sys.stdin.read()
     ids = selected_ids(prompt)
-    tools = ["StructuredOutput"] + (["Read", "Bash"] if mode == "init_tools" else [])
+    gusten = "\nROLE_ID: gusten\n" in prompt
+    tools = ["StructuredOutput"] + (["Read", "Bash"] if mode == "init_tools" else []) + (list(BUILD_TOOLS) if gusten else [])
     if mode != "no_init":  # without init the offered tool list is unknown
         emit({"type": "system", "subtype": "init", "session_id": SESSION, "tools": tools, "mcp_servers": [],
               "model": "fake-claude-model", "permissionMode": "dontAsk"})
@@ -171,8 +193,10 @@ def main():
         assistant([{"type": "thinking", "thinking": "y" * 3_000_000}])
 
     s = strategy(ids)
-    if "\nROLE_ID: gusten\n" in prompt:
+    if gusten:
         s = gusten_build(ids, os.path.dirname(os.path.abspath(out)), mode)
+        if mode != "gusten_blocked":  # a blocked build writes nothing
+            gusten_tool_calls(os.path.dirname(os.path.dirname(os.path.abspath(out))), mode)
     elif mode == "contract_violation":
         s = strategy(ids + ["not-a-supplied-id"])
         del s["missing_inputs"]
