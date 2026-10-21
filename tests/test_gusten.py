@@ -10,11 +10,12 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from metricer_relay.content import GUSTEN_CONTRACT, BuildFileError, verify_build_files
+from metricer_relay.content import (GUSTEN_CONTRACT, VIEWPORTS, BuildFileError, attach_screenshots, check_out_tree,
+                                    verify_build_files)
 from metricer_relay.output import ContractViolation, validate_output
 from metricer_relay.server import build_server
 from metricer_relay.service import RelayError
-from metricer_relay.workers.fake_claude import gusten_build
+from metricer_relay.workers.fake_claude import build_preview, gusten_build, png
 from conftest import FACTS, INSTR, submit
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,14 +42,31 @@ def gusten_root(tmp_path) -> Path:
     return root
 
 
-def built(tmp_path, mode="success"):
+def worker_built(tmp_path, mode="success"):
+    """The worker's answer and files (out/build/ only, no screenshots)."""
     ws = tmp_path / "ws"
     (ws / "out").mkdir(parents=True, exist_ok=True)
     return ws, gusten_build(IDS, str(ws / "out"), mode)
 
 
+def built(tmp_path, mode="success"):
+    """A stored draft: the worker's answer plus the screenshots Relay's preview step renders."""
+    ws, obj = worker_built(tmp_path, mode)
+    shots = []
+    if obj["status"] == "draft":
+        assert build_preview(str(ws), mode) == 0
+        shots = [{"viewport": v, "width": w, "height": h, "path": f"out/preview/{v}.png",
+                  "sha256": hashlib.sha256((ws / f"out/preview/{v}.png").read_bytes()).hexdigest()}
+                 for v, (w, h) in VIEWPORTS.items()]
+    return ws, {**obj, "preview": {**obj["preview"], "screenshots": shots}}
+
+
 def check(obj):
     return validate_output(json.dumps(obj).encode(), IDS, 100_000, GUSTEN_CONTRACT)
+
+
+def check_worker(obj):
+    return validate_output(json.dumps(obj).encode(), IDS, 100_000, GUSTEN_CONTRACT, worker_output=True)
 
 
 def submit_gusten(svc, key="gusten-key-0001", caller="test", **kw):
@@ -121,6 +139,55 @@ def test_screenshot_paths_and_sizes_are_fixed(tmp_path):
     bad["preview"]["screenshots"].pop()
     with pytest.raises(ContractViolation, match="desktop and one mobile"):
         check(bad)
+
+
+def test_worker_contract_has_no_screenshots(tmp_path):
+    from metricer_relay.output import schema_for
+    ws, obj = worker_built(tmp_path)
+    worker_schema = schema_for(GUSTEN_CONTRACT)  # the schema the worker is given: no screenshot field anywhere
+    assert set(worker_schema["$defs"]["WorkerPreview"]["properties"]) == {"local_preview_path", "notes"}
+    assert "Screenshot" not in worker_schema["$defs"] and "Preview" not in worker_schema["$defs"]
+    assert check_worker(obj).preview.local_preview_path == "out/build/index.html"
+    _, full = built(tmp_path)
+    with pytest.raises(ContractViolation):  # the worker cannot supply screenshots (or their hashes)
+        check_worker(full)
+    with pytest.raises(ContractViolation):  # nor can a worker answer pass as a stored draft
+        check(obj)
+
+
+def test_relay_attaches_only_its_own_valid_screenshots(tmp_path):
+    ws, obj = worker_built(tmp_path)
+    worker = check_worker(obj)
+    with pytest.raises(BuildFileError, match="not found"):  # no preview run yet
+        attach_screenshots(ws, worker)
+    assert build_preview(str(ws), "success") == 0
+    out = attach_screenshots(ws, worker)
+    verify_build_files(ws, out)
+    assert [(s.viewport, s.width, s.height) for s in out.preview.screenshots] == [("desktop", 1440, 900), ("mobile", 390, 844)]
+    assert check(json.loads(out.model_dump_json())).preview.screenshots == out.preview.screenshots
+    mobile = ws / "out/preview/mobile.png"
+    for bad, needle in ((png(400, 844), "not a 390x844 PNG"), (b"not a png", "not a 390x844 PNG"),
+                        (png(390, 844)[:-12], "not a 390x844 PNG")):  # truncated: no IEND
+        mobile.write_bytes(bad)
+        with pytest.raises(BuildFileError, match=needle):
+            attach_screenshots(ws, worker)
+    mobile.unlink()
+    (tmp_path / "elsewhere.png").write_bytes(png(390, 844))
+    mobile.symlink_to(tmp_path / "elsewhere.png")
+    with pytest.raises(BuildFileError, match="symlink"):
+        attach_screenshots(ws, worker)
+
+
+def test_out_tree_before_and_after_the_preview(tmp_path):
+    ws, _ = worker_built(tmp_path)
+    check_out_tree(ws, preview=False)
+    assert build_preview(str(ws), "success") == 0
+    with pytest.raises(BuildFileError, match="only Relay renders the screenshots"):
+        check_out_tree(ws, preview=False)
+    check_out_tree(ws)
+    (ws / "out/preview/extra.png").write_bytes(png(10, 10))
+    with pytest.raises(BuildFileError, match="only desktop.png and mobile.png"):
+        check_out_tree(ws)
 
 
 def test_blocked_state_needs_missing_inputs_and_no_content(tmp_path):
@@ -234,7 +301,12 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
 @pytest.mark.parametrize("mode,needle", [("gusten_non_native", "overall must be fail"),
                                          ("gusten_self_verified", "ghl_acceptance"),
                                          ("gusten_bad_hash", "sha256 differs"),
-                                         ("gusten_escape", "plain relative files")])
+                                         ("gusten_escape", "plain relative files"),
+                                         ("gusten_preview_planted", "only Relay renders the screenshots"),
+                                         ("gusten_preview_fail", "build preview failed: the browser could not render"),
+                                         ("gusten_preview_wrong_size", "not a 390x844 PNG"),
+                                         ("gusten_preview_not_png", "not a 390x844 PNG"),
+                                         ("gusten_preview_symlink", "symlink")])
 async def test_bad_builds_are_output_invalid(make_svc, gusten_root, mode, needle):
     svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode=mode)
     _, jid, _ = await run_gusten(svc)
@@ -307,16 +379,17 @@ def _real_cfg(make_cfg, tmp_path):
 
 def test_claude_argv_passes_the_gusten_schema_and_confined_tools(make_cfg, tmp_path):
     from metricer_relay.output import schema_for
-    from metricer_relay.workers.claude import BUILD_PREVIEW_CMD, claude_argv
+    from metricer_relay.workers.claude import claude_argv
     from metricer_relay.workers.container import inner_argv
     cfg = _real_cfg(make_cfg, tmp_path)
     ws = tmp_path / "data" / "tasks" / "task_0123456789abcdef0123"
     argv = claude_argv(cfg, GUSTEN_CONTRACT, ws)
     assert json.loads(argv[argv.index("--json-schema") + 1]) == json.loads(json.dumps(schema_for(GUSTEN_CONTRACT)))
-    assert argv[argv.index("--tools") + 1] == "Read,Edit,Write,Bash"
+    assert argv[argv.index("--tools") + 1] == "Read,Edit,Write"
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk" and argv[argv.index("--permission-prompts") + 1] == "none"
-    assert argv[argv.index("--allowedTools") + 1:] == [f"Read(/{ws}/out/build/**)", f"Edit(/{ws}/out/build/**)",
-                                                       f"Bash({BUILD_PREVIEW_CMD})"]
+    assert argv[argv.index("--allowedTools") + 1:] == [f"Read(/{ws}/out/build/**)", f"Edit(/{ws}/out/build/**)"]
+    flags = [a for i, a in enumerate(argv) if argv[i - 1] != "--json-schema"]  # the schema's descriptions may name it
+    assert not any("Bash" in a or "relay-build-preview" in a for a in flags)  # no command tool, no preview command
     for flag in ("--strict-mcp-config", "--safe-mode", "--restricted", "--no-session-persistence", "--disable-slash-commands"):
         assert flag in argv
     joined = " ".join(argv)
@@ -341,14 +414,36 @@ async def test_manifest_records_the_gusten_argv_and_stays_blocked(make_svc, gust
     m = svc.inspect_context(submit_gusten(svc, "gusten-argv-001"), "test")
     cmd = m["manifest"]["worker_command"]
     assert "--allowedTools" in cmd and "build_files" in cmd[cmd.index("--json-schema") + 1]
+    assert "relay-build-preview (fixed argv, no worker arguments" in m["manifest"]["build_preview"]
     assert not m["ready"]
+
+
+def test_preview_command_is_fixed_and_takes_nothing_from_the_worker(make_cfg, tmp_path):
+    from metricer_relay.workers import preview_command
+    from metricer_relay.workers.container import container_policy
+    ws = tmp_path / "data" / "tasks" / "task_0123456789abcdef0123"
+    for backend, name in (("claude", "claude"), ("fake", "claude-fake")):
+        cfg = make_cfg(isolation="linux-container", claude_backend=backend, claude_bin=Path("/opt/claude/bin/claude"),
+                       claude_config_dir=tmp_path / "relay-claude")
+        argv, env = preview_command(cfg, ws)
+        assert argv == [str(cfg.container_sudo), "-n", str(cfg.container_helper), "preview", ws.name, name]
+        assert env == {"PATH": "/usr/bin:/bin"}
+        policy = json.loads(container_policy(cfg, "claude", GUSTEN_CONTRACT))["build_preview"]
+        assert policy == {"helper_args": ["preview", "<task_id>", name], "inner_argv": ["/usr/local/bin/relay-build-preview"],
+                          "network": "none", "credentials": "none"}
+        with pytest.raises(ValueError, match="task id"):
+            preview_command(cfg, tmp_path / "data" / "tasks" / "../etc")
+    with pytest.raises(ValueError, match="linux-container"):  # no browser on the Mac: a real build cannot render there
+        preview_command(_real_cfg(make_cfg, tmp_path), ws)
+    fake = make_cfg(claude_backend="fake")
+    assert preview_command(fake, ws)[0][-3:] == ["--build-preview", "--mode", fake.fake_mode]
 
 
 @pytest.mark.parametrize("name,inp,ok", [
     ("Write", {"file_path": "/work/out/build/index.html"}, True),
     ("Edit", {"file_path": "/work/out/build/css/site.css"}, True),
     ("Read", {"file_path": "out/build/index.html"}, True),
-    ("Bash", {"command": "/usr/local/bin/relay-build-preview"}, True),
+    ("Bash", {"command": "/usr/local/bin/relay-build-preview"}, False),  # no commands at all, not even the preview
     ("Write", {"file_path": "/work/out/build"}, False),
     ("Write", {"file_path": "/work/out/strategy.json"}, False),
     ("Write", {"file_path": "/work/out/build/../strategy.json"}, False),
@@ -365,7 +460,7 @@ def test_parser_allows_only_confined_build_tools(name, inp, ok):
 
     def line(ev):
         return (json.dumps(ev) + "\n").encode()
-    init = {"type": "system", "subtype": "init", "tools": ["StructuredOutput", "Read", "Edit", "Write", "Bash"], "mcp_servers": []}
+    init = {"type": "system", "subtype": "init", "tools": ["StructuredOutput", "Read", "Edit", "Write"], "mcp_servers": []}
     call = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
     p = ClaudeParser(100_000, Path("/work"))
     p.feed(line(init) + line(call))
@@ -377,7 +472,17 @@ def test_parser_allows_only_confined_build_tools(name, inp, ok):
     assert russell.outcome().tool_items
 
 
+def test_a_gusten_cli_offering_bash_is_output_invalid():
+    from metricer_relay.workers.claude import ClaudeParser
+    init = {"type": "system", "subtype": "init", "tools": ["StructuredOutput", "Read", "Edit", "Write", "Bash"], "mcp_servers": []}
+    p = ClaudeParser(100_000, Path("/work"))
+    p.feed((json.dumps(init) + "\n").encode())
+    p.finish()
+    assert p.outcome().tool_items == {"offered_tool:Bash": 1}
+
+
 @pytest.mark.parametrize("mode,needle", [("gusten_bad_tool", "worker used tools"),
+                                         ("gusten_bash", "tool_use:Bash"),
                                          ("gusten_stray_write", "out/notes.sh; only out/build/ and out/preview/")])
 async def test_tools_or_writes_outside_the_build_are_output_invalid(make_svc, gusten_root, mode, needle):
     svc = make_svc(context_root=gusten_root, claude_backend="fake", fake_mode=mode)
@@ -437,3 +542,11 @@ def test_claude_image_pins_the_headless_browser_and_preview_command():
     assert "file://" not in preview.split("set -eu", 1)[1]  # the page is never opened from the filesystem
     helper = (ROOT / "deploy/vps/relay-worker-run").read_text()
     assert "--workdir /work --env CLAUDE_CONFIG_DIR=/claude-home" in helper
+    # The helper's preview: fixed command, network none, no credentials, nothing taken from the caller but ids.
+    preview_fn = helper.split("cmd_preview() {", 1)[1].split("\n}\n", 1)[0]
+    assert '[[ $# -eq 2 ]] || die "usage: preview <task_id> <claude|claude-fake>"' in preview_fn
+    assert "--network none" in preview_fn and '--entrypoint /usr/local/bin/relay-build-preview "$image_id"' in preview_fn
+    assert preview_fn.rstrip().endswith('"$image_id"')  # no argv after the image
+    for absent in ("cred_flags", "claude-home", "codex-home", "HTTPS_PROXY", "worker_network", '"$@"'):
+        assert absent not in preview_fn, absent
+    assert "preview) shift; cmd_preview" in helper

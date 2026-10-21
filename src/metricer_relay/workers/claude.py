@@ -10,16 +10,14 @@ pointed at an unreachable address, so no request could reach a model:
 - `CLAUDE_CONFIG_DIR` selects the login/config folder; `CLAUDE_CODE_TMPDIR`
   replaces the CLI's fixed /tmp/claude-<uid> folder, which the sandbox denies.
 
-Gusten builds (gusten_funnel_build_v1) are the one exception to "no tools": Read/Edit/Write
-limited by permission rules to out/build/, and Bash limited to the image's fixed
-`relay-build-preview` command. That argv was checked on a Mac against Claude Code 2.1.304 (not
-the image's 2.1.303) on 21 Oct 2026: every flag parses; init offers exactly Bash, Edit, Read,
-StructuredOutput and Write with no MCP servers in dontAsk mode; a Write under out/build/ was
-allowed, a Write to out/ and a Read outside the job folder were denied, and the preview command
-was permitted. But `echo hi` also ran with no rule allowing it: the CLI auto-allows some read-only
-commands, so the Bash rule alone does not confine Bash. Real Gusten runs stay blocked at inspection.
-The parser enforces the limits on every tool call in the event stream (any other command makes the
-job output_invalid), and Relay checks the out/ tree after the run.
+Gusten builds (gusten_funnel_build_v1) are the one exception to "no tools": Read/Edit/Write only,
+limited by permission rules to out/build/. There is no Bash: a check on a Mac (Claude Code 2.1.304,
+21 Oct 2026) showed that dontAsk still auto-allows some read-only commands (`echo hi` ran with no
+rule allowing it), so a Bash rule cannot confine Bash. Instead Relay itself runs the fixed
+`relay-build-preview` command after the worker has exited (service.py, workers.preview_command).
+The parser enforces the limits on every tool call in the event stream (any Bash call, or a file
+outside out/build/, makes the job output_invalid), and Relay checks the out/ tree after the run.
+Real Gusten runs stay blocked at inspection.
 """
 
 from __future__ import annotations
@@ -38,13 +36,14 @@ STRUCTURED_TOOL = "StructuredOutput"
 ANSWER_BLOCK_TYPES = ("text", "thinking", "redacted_thinking")
 SYSTEM_PROMPT = ("You are a bounded worker for Metricer Relay. You have no tools except returning the required "
                  "structured output. Follow the task in the user message exactly.")
-# Gusten: the only command the worker may run (installed by deploy/vps/Dockerfile.worker, claude stage).
+# Gusten: file tools only. Relay (never the worker) runs BUILD_PREVIEW_CMD after the worker exits
+# (installed by deploy/vps/Dockerfile.worker, claude stage; started by the helper's `preview`).
 BUILD_PREVIEW_CMD = "/usr/local/bin/relay-build-preview"
-BUILD_TOOLS = ("Read", "Edit", "Write", "Bash")
+BUILD_TOOLS = ("Read", "Edit", "Write")
 GUSTEN_SYSTEM_PROMPT = (
     "You are a bounded build worker for Metricer Relay. Write preview files only under out/build/ in the job folder "
-    f"(Read/Edit/Write). The only command you may run is {BUILD_PREVIEW_CMD}: it renders out/build/index.html offline "
-    "at 1440x900 and 390x844 into out/preview/ and prints each file's sha256 and bytes. Nothing else is allowed. "
+    "(Read/Edit/Write). You cannot run commands. After you finish, Relay renders out/build/index.html offline at "
+    "1440x900 and 390x844 and adds the screenshots itself. Nothing else is allowed. "
     "Finish by returning the required structured output.")
 
 
@@ -55,7 +54,7 @@ def schema_arg(contract: str = CONTRACT_ID) -> str:
 def build_rules(workdir: Path) -> list[str]:
     """Permission rules for a Gusten build. `//` makes the CLI read the path as absolute."""
     build = f"/{workdir.as_posix().rstrip('/')}/out/build/**"
-    return [f"Read({build})", f"Edit({build})", f"Bash({BUILD_PREVIEW_CMD})"]
+    return [f"Read({build})", f"Edit({build})"]
 
 
 def claude_argv(cfg: RelayConfig, contract: str = CONTRACT_ID, workdir: Path | None = None) -> list[str]:
@@ -121,11 +120,9 @@ class ParsedClaude:
 
 
 def build_tool_ok(workdir: Path, name: str, inp: object) -> bool:
-    """A Gusten tool call is allowed only inside out/build/, or as the exact preview command."""
+    """A Gusten tool call is allowed only as Read/Edit/Write inside out/build/. No commands."""
     if not isinstance(inp, dict):
         return False
-    if name == "Bash":
-        return inp.get("command") == BUILD_PREVIEW_CMD
     path = inp.get("file_path")
     if name not in ("Read", "Edit", "Write") or not isinstance(path, str) or "\x00" in path:
         return False

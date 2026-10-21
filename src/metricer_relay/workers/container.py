@@ -1,7 +1,7 @@
 """Linux isolation: every worker runs in a hardened container started by a root-owned helper.
 
 Relay itself is unprivileged and has no access to the Docker socket. It may only run
-`sudo -n <helper> run|kill|list|check ...` (see deploy/vps/sudoers). The helper owns
+`sudo -n <helper> run|preview|kill|list|check ...` (see deploy/vps/sudoers). The helper owns
 everything that matters for isolation: the pinned image, the container flags, the
 network, the mounts (this task's folder and the dedicated credentials only) and the
 container environment. Relay passes the task id, the worker name and the worker's
@@ -22,8 +22,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from ..config import RelayConfig
+from ..content import GUSTEN_CONTRACT
 from ..output import CONTRACT_ID
-from .claude import claude_argv
+from .claude import BUILD_PREVIEW_CMD, claude_argv
 from .codex import codex_argv
 
 WORK = Path("/work")
@@ -67,6 +68,15 @@ def container_command(cfg: RelayConfig, workspace: Path, worker: str, contract: 
             {"PATH": "/usr/bin:/bin"})
 
 
+def preview_command(cfg: RelayConfig, workspace: Path) -> tuple[list[str], dict[str, str]]:
+    """Gusten only, after the worker has exited: the helper runs the image's fixed relay-build-preview
+    (no arguments, network none, no credentials) on this task folder. Nothing here comes from the worker."""
+    task_id = workspace.name
+    if not TASK_ID_RE.match(task_id):
+        raise ValueError("unexpected task id for the container helper")
+    return _helper(cfg, "preview", task_id, helper_backend(cfg, "claude")), {"PATH": "/usr/bin:/bin"}
+
+
 def _sha256(p: Path) -> str:
     try:
         return hashlib.sha256(p.read_bytes()).hexdigest()
@@ -77,12 +87,16 @@ def _sha256(p: Path) -> str:
 def container_policy(cfg: RelayConfig, worker: str, contract: str = CONTRACT_ID) -> str:
     """Deterministic description recorded in the manifest. If the helper or its config
     changes (image, mounts, network), the hash changes and inspected manifests go stale."""
-    return json.dumps({
+    policy = {
         "mechanism": "linux container via root-owned helper",
         "helper": str(cfg.container_helper), "helper_sha256": _sha256(cfg.container_helper),
         "helper_conf": str(cfg.container_helper_conf), "helper_conf_sha256": _sha256(cfg.container_helper_conf),
         "inner_argv": inner_argv(cfg, worker, contract),
-    }, sort_keys=True, indent=2)
+    }
+    if contract == GUSTEN_CONTRACT:
+        policy["build_preview"] = {"helper_args": ["preview", "<task_id>", helper_backend(cfg, "claude")],
+                                   "inner_argv": [BUILD_PREVIEW_CMD], "network": "none", "credentials": "none"}
+    return json.dumps(policy, sort_keys=True, indent=2)
 
 
 def helper_call(cfg: RelayConfig, *args: str, timeout: float = 60) -> subprocess.CompletedProcess:

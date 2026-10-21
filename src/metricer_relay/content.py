@@ -23,7 +23,7 @@ ROLE_PURPOSES = {
     "jp": "Draft numbered copy options, two distinct three-line captions and separate hashtag sets. Do not pick a winner or generate an image.",
     "garyvee": "Prepare a design brief from the selected copy and visual idea. Preserve that copy verbatim. Return no images or invented asset URLs; report missing original assets.",
     "jame-preneur": "Draft a truthful personal story and platform captions using only supplied incidents. Do not manufacture autobiography, emotions, dialogue or expertise.",
-    "gusten": "Build a local design preview of the selected funnel structure and copy under out/build/, capture desktop and mobile screenshots of the local file under out/preview/, "
+    "gusten": "Build a local design preview of the selected funnel structure and copy under out/build/ (Relay renders the desktop and mobile screenshots after you finish), "
               "map every block to a native GHL element and report QA. Never publish; the final page is assembled with native GHL elements by a separate human step.",
 }
 
@@ -297,10 +297,14 @@ class Screenshot(Strict):
         return self
 
 
-class Preview(Strict):
+class WorkerPreview(Strict):
+    """What the worker reports. It has no screenshot field: Relay renders and hashes the screenshots itself."""
     local_preview_path: Literal[PREVIEW_INDEX, ""] = Field(description="out/build/index.html; empty only when blocked. Relay creates no public URL.")
-    screenshots: Annotated[list[Screenshot], Field(max_length=2)]
     notes: Annotated[str, StringConstraints(max_length=2000)]
+
+
+class Preview(WorkerPreview):
+    screenshots: Annotated[list[Screenshot], Field(max_length=2)]
 
 
 class GhlBlock(Strict):
@@ -346,9 +350,11 @@ class LocalPreviewQA(Strict):
 GHL_UNVERIFIED = "unverified"
 
 
-class GustenBuild(BaseDraft):
+class GustenWorkerBuild(BaseDraft):
+    """The worker's answer (the schema it is given). The stored draft is GustenBuild: this plus the
+    screenshots Relay renders with relay-build-preview after the worker has exited."""
     build_files: Annotated[list[BuildFile], Field(max_length=40)]
-    preview: Preview
+    preview: WorkerPreview
     ghl_assembly: Annotated[list[GhlBlock], Field(max_length=60)]
     local_preview_qa: LocalPreviewQA = Field(description="QA of the local preview only (worker-reported).")
     ghl_acceptance: Literal[GHL_UNVERIFIED] = Field(description="Always 'unverified'. Native editability in GHL is "
@@ -359,19 +365,16 @@ class GustenBuild(BaseDraft):
         qa = self.local_preview_qa
         vp = (qa.viewport_checks.desktop, qa.viewport_checks.mobile)
         if self.status == "blocked":
-            if (self.build_files or self.ghl_assembly or self.preview.screenshots or self.preview.local_preview_path
-                    or qa.forms or qa.buttons or qa.ctas):
-                raise ValueError("blocked build must contain no files, screenshots, assembly or QA items")
+            if self.build_files or self.ghl_assembly or self.preview.local_preview_path or qa.forms or qa.buttons or qa.ctas:
+                raise ValueError("blocked build must contain no files, assembly or QA items")
             if qa.overall != "blocked" or any(v.result != "not_run" for v in vp):
                 raise ValueError("blocked build must report qa overall blocked and viewports not_run")
             return self
-        paths = [f.path for f in self.build_files] + [s.path for s in self.preview.screenshots]
+        paths = [f.path for f in self.build_files]
         if len(set(paths)) != len(paths):
-            raise ValueError("build and screenshot paths must be distinct")
+            raise ValueError("build file paths must be distinct")
         if self.preview.local_preview_path != PREVIEW_INDEX or PREVIEW_INDEX not in paths:
             raise ValueError("draft build requires out/build/index.html as a listed build file and the local preview")
-        if sorted(s.viewport for s in self.preview.screenshots) != ["desktop", "mobile"]:
-            raise ValueError("draft build requires one desktop and one mobile screenshot")
         if not self.ghl_assembly or not qa.ctas:
             raise ValueError("draft build requires a GHL assembly map and at least one CTA in QA")
         if qa.overall == "blocked" or any(v.result == "not_run" for v in vp):
@@ -381,6 +384,24 @@ class GustenBuild(BaseDraft):
         if failed and qa.overall != "fail":
             raise ValueError("local_preview_qa overall must be fail when a button or CTA is not planned as a native GHL Button, "
                              "a form fails or a viewport fails")
+        return self
+
+
+class GustenBuild(GustenWorkerBuild):
+    """The stored, validated draft: the worker's answer plus Relay's own screenshots."""
+    preview: Preview
+
+    @model_validator(mode="after")
+    def screenshot_state(self):
+        shots = self.preview.screenshots
+        if self.status == "blocked":
+            if shots:
+                raise ValueError("blocked build must contain no screenshots")
+            return self
+        if sorted(s.viewport for s in shots) != ["desktop", "mobile"]:
+            raise ValueError("draft build requires one desktop and one mobile screenshot")
+        if len({s.path for s in shots}) != 2:
+            raise ValueError("build and screenshot paths must be distinct")
         return self
 
 
@@ -413,14 +434,20 @@ def ghl_acceptance_status(report: GhlAcceptanceReport, draft: GustenBuild) -> st
 
 
 MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory, GUSTEN_CONTRACT: GustenBuild}
+# Where the worker's answer differs from the stored draft (the worker is given this schema).
+WORKER_MODELS = {GUSTEN_CONTRACT: GustenWorkerBuild}
 
 
 class BuildFileError(ValueError):
     """A listed build file is missing, unsafe or differs from the validated build. Messages are safe to show."""
 
 
+PNG_END = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+
 def _png_size(raw: bytes) -> tuple[int, int] | None:
-    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[12:16] != b"IHDR":
+    """(width, height) of a complete PNG: signature, IHDR first, IEND last. None otherwise."""
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[12:16] != b"IHDR" or not raw.endswith(PNG_END):
         return None
     return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
 
@@ -438,9 +465,13 @@ def read_build_file(workspace, path: str) -> bytes:
 RELAY_OUT_FILES = ("events.jsonl", "stderr_tail.txt", "last_message.json", "strategy.json")
 
 
-def check_out_tree(workspace) -> None:
-    """After a Gusten run, out/ may hold only Relay's own files plus out/build/ and out/preview/,
-    and those two may hold only regular files and folders (no symlinks, devices or fifos)."""
+PREVIEW_FILES = {f"{v}.png" for v in VIEWPORTS}
+
+
+def check_out_tree(workspace, preview: bool = True) -> None:
+    """After a Gusten run, out/ may hold only Relay's own files plus out/build/ and, once Relay has run
+    relay-build-preview (`preview`), out/preview/ with only desktop.png and mobile.png. Before that the
+    worker may not have created out/preview/ at all. No symlinks, devices or fifos anywhere."""
     import os
     import stat
     from pathlib import Path
@@ -448,8 +479,12 @@ def check_out_tree(workspace) -> None:
     for entry in os.scandir(out):
         if entry.name in RELAY_OUT_FILES and entry.is_file(follow_symlinks=False):
             continue
+        if entry.name == "preview" and not preview:
+            raise BuildFileError("the worker wrote out/preview/; only Relay renders the screenshots")
         if entry.name not in ("build", "preview") or not entry.is_dir(follow_symlinks=False):
             raise BuildFileError(f"the worker wrote out/{entry.name}; only out/build/ and out/preview/ are allowed")
+        if entry.name == "preview" and set(os.listdir(entry.path)) - PREVIEW_FILES:
+            raise BuildFileError("out/preview/ may hold only desktop.png and mobile.png")
         for root, dirs, files in os.walk(entry.path, followlinks=False):
             for name in dirs + files:
                 mode = os.lstat(os.path.join(root, name)).st_mode
@@ -471,6 +506,27 @@ def verify_build_files(workspace, obj: GustenBuild) -> None:
             raise BuildFileError(f"screenshot {s.path}: sha256 differs from the listed value")
         if _png_size(raw) != (s.width, s.height):
             raise BuildFileError(f"screenshot {s.path}: not a {s.width}x{s.height} PNG")
+
+
+def attach_screenshots(workspace, worker: GustenWorkerBuild) -> GustenBuild:
+    """The stored draft: the worker's answer plus the screenshots Relay rendered into out/preview/, each read
+    without following symlinks and checked as a complete PNG of exactly its viewport size. Blocked builds get none."""
+    import hashlib
+    shots = []
+    if worker.status == "draft":
+        for viewport, (width, height) in VIEWPORTS.items():
+            path = f"out/preview/{viewport}.png"
+            raw = read_build_file(workspace, path)
+            if _png_size(raw) != (width, height):
+                raise BuildFileError(f"screenshot {path}: not a {width}x{height} PNG")
+            shots.append({"viewport": viewport, "width": width, "height": height, "path": path,
+                          "sha256": hashlib.sha256(raw).hexdigest()})
+    data = worker.model_dump()
+    data["preview"]["screenshots"] = shots
+    try:
+        return GustenBuild.model_validate(data)
+    except ValidationError as e:
+        raise BuildFileError(f"build with screenshots is invalid: {_safe_errors(e)}"[:400]) from None
 
 
 def _models(cls):
@@ -495,14 +551,17 @@ def _safe_errors(e: ValidationError) -> str:
 
 
 def schema(contract: str) -> dict:
-    return MODELS[contract].model_json_schema()
+    """The schema the worker is given (for Gusten: without the screenshots Relay adds)."""
+    return WORKER_MODELS.get(contract, MODELS[contract]).model_json_schema()
 
 
-def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str):
+def validate(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str, worker_output: bool = False):
+    """`worker_output`: the worker's own answer (WORKER_MODELS); otherwise a stored draft (MODELS)."""
     if not raw.strip() or len(raw) > max_bytes:
         raise ValueError("missing or oversized content output")
+    model = WORKER_MODELS.get(contract, MODELS[contract]) if worker_output else MODELS[contract]
     try:
-        obj = MODELS[contract].model_validate_json(raw)
+        obj = model.model_validate_json(raw)
     except ValidationError as e:
         raise ValueError(f"output does not match {contract}: {_safe_errors(e)}"[:400]) from None
     if isinstance(obj, JPCopy) and any(h.claim_source and h.claim_source not in selected_ids for h in obj.hooks):

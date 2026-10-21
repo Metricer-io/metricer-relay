@@ -22,11 +22,11 @@ from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .content import (BUILD_ROLE_CONTRACTS, GUSTEN_CONTRACT, IMAGE_SUFFIXES, ROLE_CONTRACTS, BuildFileError,
-                      check_out_tree, read_build_file, verify_build_files)
+                      attach_screenshots, check_out_tree, read_build_file, verify_build_files)
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
-from .workers import event_parser, sandboxed_command, worker_workdir
+from .workers import event_parser, preview_command, sandboxed_command, worker_workdir
 from .workers.process import run_process
 
 IDEMPOTENCY_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
@@ -34,6 +34,8 @@ NOT_FOUND_TASK = "unknown task_id for this caller (tasks are visible only to the
 NOT_FOUND_JOB = "unknown job_id for this caller (jobs are visible only to their owner)"
 # get_full_draft returns the validated draft in pages of this many characters, so each response stays bounded.
 FULL_DRAFT_PAGE_CHARS = 12_000
+# relay-build-preview: two browser runs of at most 60 s each, plus copying and the image start.
+PREVIEW_TIMEOUT_S = 180.0
 
 
 class RelayError(ValueError):
@@ -290,9 +292,18 @@ class TaskService:
             raw = _read_bounded(ws / "out" / "last_message.json", lim.max_output_bytes + 1)
             allowed = [c["id"] for c in s.manifest["contexts"]
                        if "rejected" not in c and c["type"] != "draft" and c["approval"] != "unreviewed"]
+            gusten = task["output_contract"] == GUSTEN_CONTRACT
             try:
-                out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"])
-                if task["output_contract"] == GUSTEN_CONTRACT:
+                out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"], worker_output=gusten)
+                if gusten:
+                    check_out_tree(ws, preview=False)  # the worker may write out/build/ only
+                    if out.status == "draft":
+                        if await self._build_preview(ws, cancel):
+                            self.store.finish_job(job_id, "cancelled", error="cancelled by caller during the build preview; partial output preserved",
+                                                  result={"artifacts": arts, "notes": notes}, **base)
+                            return
+                        notes.append("screenshots rendered by Relay (relay-build-preview) after the worker exited")
+                    out = attach_screenshots(ws, out)
                     check_out_tree(ws)
                     verify_build_files(ws, out)
             except (ContractViolation, BuildFileError) as e:
@@ -314,6 +325,26 @@ class TaskService:
                 # Killing the local sudo/helper process does not always stop the container.
                 await asyncio.to_thread(container_mod.kill_task_container, self.cfg, task["id"])
             self._cancel.pop(job_id, None)
+
+    async def _build_preview(self, ws: Path, cancel: asyncio.Event) -> bool:
+        """Gusten, after the worker has exited: Relay runs the fixed preview command (no worker-supplied
+        arguments) to render out/preview/. Returns True if cancelled; raises BuildFileError on any failure."""
+        lim = self.cfg.limits
+        try:
+            argv, env = preview_command(self.cfg, ws)
+        except ValueError as e:
+            raise BuildFileError(f"the build preview could not run: {e}") from None
+        r = await run_process(argv, stdin=b"", cwd=ws, env=env, timeout_s=PREVIEW_TIMEOUT_S, max_stdout=64_000,
+                              max_stderr=lim.max_stderr_bytes, cancel=cancel, grace_s=lim.cancel_grace_s)
+        if r.cancelled:
+            return True
+        if r.launch_error or r.timed_out or r.exit_code != 0:
+            # Only relay-build-preview's own fixed messages are shown; anything else is reduced to the exit code.
+            last = (r.stderr_tail.decode("utf-8", "replace").strip().splitlines() or [""])[-1]
+            why = (last[len("relay-build-preview: "):][:200] if last.startswith("relay-build-preview: ")
+                   else "timed out" if r.timed_out else r.launch_error or f"exit code {r.exit_code}")
+            raise BuildFileError(f"the build preview failed: {why}")
+        return False
 
     def _artifacts(self, ws: Path) -> list[dict]:
         out = []

@@ -80,6 +80,20 @@ def sandboxed_command(cfg: RelayConfig, workspace: Path, worker: str = "codex",
     return wrap(workspace / PROFILE_NAME, argv), env, worker_profile(cfg, workspace, worker)
 
 
+def preview_command(cfg: RelayConfig, workspace: Path) -> tuple[list[str], dict[str, str]]:
+    """Relay's own step after a Gusten worker exits: a fixed argv that renders out/build/index.html into
+    out/preview/desktop.png (1440x900) and mobile.png (390x844). Nothing in it comes from the worker.
+    Linux: the helper runs relay-build-preview in the claude image, network none, no credentials.
+    macOS: only the fake stand-in (synthetic PNGs) under the task's sandbox profile; there is no browser."""
+    if cfg.isolation == "linux-container":
+        from .container import preview_command as container_preview
+        return container_preview(cfg, workspace)
+    if backend(cfg, "claude") != "fake":
+        raise ValueError("the build preview runs only in the claude image (linux-container isolation)")
+    argv = [sys.executable, "-I", str(FAKE_CLAUDE_SCRIPT), "--build-preview", "--mode", cfg.fake_mode]
+    return wrap(workspace / PROFILE_NAME, argv), {"PATH": "/usr/bin:/bin", "LANG": "en_US.UTF-8"}
+
+
 def event_parser(worker: str, max_line: int, contract: str = CONTRACT_ID, workdir: Path | None = None) -> JsonlStream:
     """`workdir`: the job folder as the worker sees it (/work in a container); used for Gusten's file rules."""
     if worker != "claude":

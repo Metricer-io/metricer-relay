@@ -1,8 +1,10 @@
 #!/bin/sh
-# relay-build-preview: the ONLY command a Gusten build worker may run (claude image, see
-# Dockerfile.worker). Takes no arguments. Renders /work/out/build/index.html offline with the
-# pinned headless browser at 1440x900 (desktop) and 390x844 (mobile) into /work/out/preview/,
-# then prints each build and preview file with its sha256 and bytes as JSON.
+# relay-build-preview: Gusten's screenshot step (claude image, see Dockerfile.worker). Never run by
+# the worker, which has no Bash: Relay starts it after the worker has exited, through
+# `relay-worker-run preview <task_id> <backend>` (network none, no credentials). Takes no arguments.
+# Renders /work/out/build/index.html offline with the pinned headless browser at 1440x900 (desktop)
+# and 390x844 (mobile) into /work/out/preview/, then prints each build and preview file with its
+# sha256 and bytes as JSON (for operators; Relay re-reads and re-hashes every file itself).
 #
 # The page is never opened as file://: a copy of out/build/ (regular files only) is served by
 # busybox httpd on 127.0.0.1, so the page cannot load other local files such as /claude-home.

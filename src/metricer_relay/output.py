@@ -98,11 +98,13 @@ def schema_bytes(contract: str) -> bytes:
     return json.dumps(schema_for(contract), indent=2, sort_keys=True).encode("utf-8")
 
 
-def validate_output(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str = CONTRACT_ID):
+def validate_output(raw: bytes, selected_ids: list[str], max_bytes: int, contract: str = CONTRACT_ID,
+                    worker_output: bool = False):
+    """`worker_output`: the worker's own answer, which for Gusten has no screenshots yet (Relay adds them)."""
     if contract != CONTRACT_ID:
         from .content import validate
         try:
-            return validate(raw, selected_ids, max_bytes, contract)
+            return validate(raw, selected_ids, max_bytes, contract, worker_output)
         except ValueError as e:
             raise ContractViolation(str(e)) from None
     return _validate_russell(raw, selected_ids, max_bytes)

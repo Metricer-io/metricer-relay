@@ -75,7 +75,8 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/chs.zip \
 FROM ${BASE} AS claude
 LABEL metricer-relay.worker-image="1"
 # Browser runtime libraries and fonts from the digest-pinned base's Debian release; busybox serves
-# the copied build on 127.0.0.1 only. Unused by Russell (no tools); Gusten may run only relay-build-preview.
+# the copied build on 127.0.0.1 only. No worker runs it: Russell has no tools, Gusten has file tools only, and
+# relay-build-preview is started by Relay after the worker exits (relay-worker-run preview, network none).
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates busybox fonts-liberation \
       libnss3 libnspr4 libexpat1 libdbus-1-3 libdrm2 libgbm1 libxkbcommon0 libxcomposite1 libxdamage1 \
       libxfixes3 libxrandr2 libasound2t64 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libpango-1.0-0 libcairo2 \

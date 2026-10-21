@@ -13,7 +13,9 @@ WorkerKind = Literal["fake", "codex"]
 ClaudeBackend = Literal["off", "fake", "claude"]
 FAKE_CLAUDE_EXTRA_MODES = ("init_tools", "permission_denied", "is_error", "no_init",
                            "gusten_non_native", "gusten_bad_hash", "gusten_escape", "gusten_blocked",
-                           "gusten_bad_tool", "gusten_stray_write", "gusten_self_verified")
+                           "gusten_bad_tool", "gusten_stray_write", "gusten_self_verified", "gusten_bash",
+                           "gusten_preview_planted", "gusten_preview_fail", "gusten_preview_wrong_size",
+                           "gusten_preview_not_png", "gusten_preview_symlink")
 FAKE_MODES = ("success", "fail", "malformed", "contract_violation", "hang", "exit0_no_output", "flood", "env_probe", "tool_use",
               "flood_then_tool", "exit0_valid_no_completion", "giant_line", "read_outside", "diagnostic_item")
 

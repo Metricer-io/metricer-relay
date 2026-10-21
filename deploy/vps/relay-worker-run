@@ -14,6 +14,7 @@
 # A container only ever gets its own family's login folder.
 #
 #   relay-worker-run run   <task_id> <codex|fake|claude|claude-fake> -- <worker argv...>
+#   relay-worker-run preview <task_id> <claude|claude-fake>   (Gusten: fixed relay-build-preview, network none)
 #   relay-worker-run kill  <task_id>
 #   relay-worker-run list
 #   relay-worker-run check [codex|claude]     (readiness: no model call; see check_all)
@@ -220,6 +221,34 @@ cmd_run() {
   verify_image "$image" "$image_id"
   flags=(); while IFS= read -r f; do flags+=("$f"); done < <(run_flags "$task" "$dir" "$family")
   exec "$DOCKER" "${flags[@]}" "$image_id" "$@"
+}
+
+# Gusten build preview, run by Relay after the worker container has exited. The command is fixed
+# here (the image's relay-build-preview, no arguments); Relay passes only the task id and backend.
+# Same hardening and task mounts as a worker, but network none, no credentials, no worker env.
+# Same container name as the worker, so `kill <task_id>` also stops it.
+cmd_preview() {
+  [[ $# -eq 2 ]] || die "usage: preview <task_id> <claude|claude-fake>"
+  local task=$1 backend=$2
+  valid_task "$task" || die "invalid task id"
+  case "$backend" in claude|claude-fake) ;; *) die "preview runs only in the claude images" ;; esac
+  [[ $PROFILE == main || "$backend" == claude-fake ]] || die "the integration profile may run only the fake workers (got $backend)"
+  local dir="${DATA}/tasks/$task"
+  owned_dir "$dir" || die "task folder missing, a symlink, or not owned by the relay user"
+  owned_dir "$dir/out" || die "task out folder missing, a symlink, or not owned by the relay user"
+  read -r image image_id <<<"$(image_for "$backend")"
+  verify_image "$image" "$image_id"
+  exec "$DOCKER" run --rm -i --init --name "relay-$task" --hostname relay-preview \
+    --label metricer-relay.worker=1 --label "metricer-relay.task=$task" --label "metricer-relay.profile=$PROFILE" \
+    --user "${OWNER_UID}:${OWNER_GID}" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges=true \
+    --pids-limit "${C_PIDS}" --memory "${C_MEMORY}" --memory-swap "${C_MEMORY}" --cpus "${C_CPUS}" \
+    --ulimit nofile=1024:1024 --stop-timeout 5 --network none \
+    --tmpfs "/tmp:rw,nosuid,nodev,noexec,size=256m,mode=0700,uid=${OWNER_UID},gid=${OWNER_GID}" \
+    --mount "type=bind,src=$dir,dst=/work,readonly" \
+    --mount "type=bind,src=$dir/out,dst=/work/out" \
+    --workdir /work --env HOME=/tmp --env TMPDIR=/tmp --env LANG=C.UTF-8 \
+    --entrypoint /usr/local/bin/relay-build-preview "$image_id"
 }
 
 profile_of() {  # container's profile label ("" if none or no such container)
@@ -495,9 +524,10 @@ cmd_egress() {
 case "${1:-}" in
   egress) shift; cmd_egress "$@" ;;
   run)   shift; cmd_run "$@" ;;
+  preview) shift; cmd_preview "$@" ;;
   login) shift; cmd_login "$@" ;;
   kill)  shift; cmd_kill "$@" ;;
   list)  cmd_list ;;
   check) shift; check_all "$@" ;;
-  *) die "usage: run|kill|list|check|login|egress" ;;
+  *) die "usage: run|preview|kill|list|check|login|egress" ;;
 esac

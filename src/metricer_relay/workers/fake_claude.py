@@ -4,6 +4,8 @@ It reads the prompt on stdin and prints events shaped like the installed CLI's
 (system/init, assistant, user, result). It never contacts any service. Relay
 takes the answer from the result event's structured_output.
 Run as a script: python -I fake_claude.py --mode MODE --output-last-message PATH
+Gusten's post-worker preview stand-in (Relay's own step, cwd = task folder):
+python -I fake_claude.py --build-preview --mode MODE
 """
 
 import json
@@ -73,7 +75,8 @@ def png(width, height):
 
 
 def gusten_build(ids, out_dir, mode):
-    """Write a synthetic preview build plus two screenshots into the job's out/ folder and describe it."""
+    """Write a synthetic preview build into the job's out/build/ folder and describe it. No screenshots:
+    Relay renders those after the worker exits (see build_preview)."""
     import hashlib
 
     def put(rel, data):
@@ -86,15 +89,15 @@ def gusten_build(ids, out_dir, mode):
     for rel, purpose, data in (("out/build/index.html", "Preview page markup", GUSTEN_HTML.encode()),
                                ("out/build/styles.css", "Preview styles", GUSTEN_CSS.encode())):
         files.append({"path": rel, "purpose": purpose, "sha256": put(rel, data), "bytes": len(data)})
-    shots = [{"viewport": v, "width": w, "height": h, "path": f"out/preview/{v}.png", "sha256": put(f"out/preview/{v}.png", png(w, h))}
-             for v, (w, h) in (("desktop", (1440, 900)), ("mobile", (390, 844)))]
+    if mode == "gusten_preview_planted":  # the worker plants its own "screenshot" before Relay renders
+        put("out/preview/desktop.png", png(1440, 900))
     cta = {"label": "Book a demo", "colour_hex": "#1A73E8", "destination": "#booking (booking section on this page)",
            "planned_ghl_element": "Button"}
     b = {"status": "draft", "objective": "Synthetic funnel build plumbing test", "approved_source_references": ids,
          "missing_inputs": ["Real approved funnel brief"], "review_notice": CONTENT_NOTICE,
          "build_files": files,
-         "preview": {"local_preview_path": "out/build/index.html", "screenshots": shots,
-                     "notes": "Synthetic preview rendered from the local file; no public URL."},
+         "preview": {"local_preview_path": "out/build/index.html",
+                     "notes": "Synthetic preview built as local files; no public URL."},
          "ghl_assembly": [{"section": "hero", "ghl_native_element": "Headline", "content_ref": "hero h1"},
                           {"section": "hero", "ghl_native_element": "Paragraph", "content_ref": "hero p"},
                           {"section": "hero", "ghl_native_element": "Button", "content_ref": "hero .button"},
@@ -115,24 +118,23 @@ def gusten_build(ids, out_dir, mode):
         b["build_files"][1]["path"] = "out/build/../manifest.json"
     elif mode == "gusten_blocked":
         b.update(status="blocked", build_files=[], ghl_assembly=[], missing_inputs=["Approved JP copy for the page"],
-                 preview={"local_preview_path": "", "screenshots": [], "notes": "Not built: copy missing."},
+                 preview={"local_preview_path": "", "notes": "Not built: copy missing."},
                  local_preview_qa={"forms": [], "buttons": [], "ctas": [], "overall": "blocked",
                                    "viewport_checks": {"desktop": {"result": "not_run", "issues": []}, "mobile": {"result": "not_run", "issues": []}}})
     return b
 
 
-BUILD_TOOLS = ("Read", "Edit", "Write", "Bash")
-PREVIEW_CMD = "/usr/local/bin/relay-build-preview"
+BUILD_TOOLS = ("Read", "Edit", "Write")
 
 
 def gusten_tool_calls(ws, mode):
-    """The tool events a real build shows: writes under out/build/, then the fixed preview command."""
+    """The tool events a real build shows: writes under out/build/ only (no commands)."""
     calls = [("Write", {"file_path": os.path.join(ws, "out/build/index.html"), "content": GUSTEN_HTML}),
-             ("Write", {"file_path": os.path.join(ws, "out/build/styles.css"), "content": GUSTEN_CSS}),
-             ("Bash", {"command": PREVIEW_CMD})]
-    if mode == "gusten_bad_tool":  # a write outside out/build/ and a different command
-        calls += [("Write", {"file_path": os.path.join(ws, "out/strategy.json"), "content": "{}"}),
-                  ("Bash", {"command": PREVIEW_CMD + "; cat /claude-home/.credentials.json"})]
+             ("Write", {"file_path": os.path.join(ws, "out/build/styles.css"), "content": GUSTEN_CSS})]
+    if mode == "gusten_bad_tool":  # a write outside out/build/
+        calls += [("Write", {"file_path": os.path.join(ws, "out/strategy.json"), "content": "{}"})]
+    if mode == "gusten_bash":  # any command at all, even the preview command Relay runs itself
+        calls += [("Bash", {"command": "/usr/local/bin/relay-build-preview"})]
     if mode == "gusten_stray_write":  # a file outside out/build/ and out/preview/ that no event reported
         with open(os.path.join(ws, "out", "notes.sh"), "w") as fh:
             fh.write("echo stray\n")
@@ -140,6 +142,32 @@ def gusten_tool_calls(ws, mode):
         assistant([{"type": "tool_use", "id": f"b{i}", "name": name, "input": inp}])
         emit({"type": "user", "session_id": SESSION,
               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": f"b{i}", "content": "ok"}]}})
+
+
+def build_preview(ws, mode):
+    """Stand-in for relay-build-preview, which Relay runs after the worker exits (macOS/tests only; the
+    Linux images run the real script). Writes out/preview/desktop.png and mobile.png from out/build/."""
+    build, preview = os.path.join(ws, "out", "build"), os.path.join(ws, "out", "preview")
+    if not os.path.isfile(os.path.join(build, "index.html")) or os.path.islink(build):
+        sys.stderr.write("relay-build-preview: out/build/index.html is missing\n")
+        return 2
+    if mode == "gusten_preview_fail":
+        sys.stderr.write("relay-build-preview: the browser could not render the desktop screenshot\n")
+        return 2
+    os.makedirs(preview, exist_ok=True)
+    sizes = {"desktop": (1440, 900), "mobile": (390, 844)}
+    if mode == "gusten_preview_wrong_size":
+        sizes["mobile"] = (400, 844)
+    for view, (w, h) in sizes.items():
+        target = os.path.join(preview, f"{view}.png")
+        if os.path.lexists(target):
+            os.unlink(target)
+        if mode == "gusten_preview_symlink" and view == "desktop":
+            os.symlink(os.path.join(build, "index.html"), target)
+            continue
+        with open(target, "wb") as fh:
+            fh.write(b"not a png" if mode == "gusten_preview_not_png" and view == "mobile" else png(w, h))
+    return 0
 
 
 def assistant(blocks):
@@ -162,6 +190,8 @@ def result(structured=None, is_error=False, text="", subtype="success", **extra)
 def main():
     args = sys.argv[1:]
     mode = args[args.index("--mode") + 1]
+    if "--build-preview" in args:  # Relay's post-worker step, run with the task folder as cwd
+        sys.exit(build_preview(os.getcwd(), mode))
     out = args[args.index("--output-last-message") + 1]
     prompt = sys.stdin.read()
     ids = selected_ids(prompt)

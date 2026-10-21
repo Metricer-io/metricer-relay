@@ -5,14 +5,15 @@ approved copy, used verbatim. Use the selected task-specific excerpts of
 gusten-funnel-build-orchestrator, taste-skill and ui-ux-pro-max, with their
 METRICER-OVERRIDES. Use selected approved facts only.
 
-Write preview HTML/CSS/assets only under out/build/ and take one 1440x900 desktop
-and one 390x844 mobile screenshot of the local file, with no network, under
-out/preview/. Map every block to a native GHL element. The final page is built
+Write preview HTML/CSS/assets only under out/build/; you cannot run commands.
+After you finish, Relay renders out/build/index.html offline into one 1440x900
+desktop and one 390x844 mobile screenshot under out/preview/ and adds them
+itself. Map every block to a native GHL element. The final page is built
 with native GHL elements by a separate human or browser step; this role never
 publishes and never calls or changes GHL.
 
 Return gusten_funnel_build_v1: status draft or blocked; build files with sha256
-and bytes; preview path and screenshots; GHL assembly map; local_preview_qa for
+and bytes; preview path (no screenshots); GHL assembly map; local_preview_qa for
 forms, every button and CTA (label, colour, destination, planned GHL element),
 desktop and mobile checks, and overall. Any button or CTA not planned as a native
 GHL Button makes local_preview_qa fail. ghl_acceptance is always "unverified":
