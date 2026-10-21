@@ -13,7 +13,7 @@ WorkerKind = Literal["fake", "codex"]
 ClaudeBackend = Literal["off", "fake", "claude"]
 FAKE_CLAUDE_EXTRA_MODES = ("init_tools", "permission_denied", "is_error", "no_init",
                            "gusten_non_native", "gusten_bad_hash", "gusten_escape", "gusten_blocked",
-                           "gusten_bad_tool", "gusten_stray_write")
+                           "gusten_bad_tool", "gusten_stray_write", "gusten_self_verified")
 FAKE_MODES = ("success", "fail", "malformed", "contract_violation", "hang", "exit0_no_output", "flood", "env_probe", "tool_use",
               "flood_then_tool", "exit0_valid_no_completion", "giant_line", "read_outside", "diagnostic_item")
 
@@ -183,8 +183,11 @@ class RelayConfig:
             if (not self.content_dispatch_dir.is_absolute() or not self.content_policy.is_absolute()
                     or self.isolation != "linux-container" or self.limits.timeout_s > 300 or self.limits.max_active_jobs != 1):
                 raise ConfigError("[dispatch] needs absolute paths, Linux isolation, one job at a time and timeout <= 300")
-            if self.worker == "codex" and (self.oauth is not None or not self.codex_model or self.claude_backend != "off"):
-                raise ConfigError("the private content dispatcher has no OAuth/HTTP route, a pinned Codex model and Claude off")
+            # Claude serves only Gusten here; a real Claude backend must pin its model (checked against the policy).
+            if self.worker == "codex" and (self.oauth is not None or not self.codex_model
+                                           or (self.claude_backend == "claude" and not self.claude_model)):
+                raise ConfigError("the private content dispatcher has no OAuth/HTTP route, a pinned Codex model "
+                                  "and, with [claude] backend = 'claude', a pinned Claude model")
         if self.image_policy is not None and (not self.image_policy.is_absolute() or self.isolation != "linux-container"):
             raise ConfigError("[images] requires an absolute root-owned policy and Linux-container isolation")
         if self.oauth is not None and (self.worker != "fake" or self.claude_backend != "off"):

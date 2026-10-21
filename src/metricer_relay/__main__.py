@@ -1,4 +1,4 @@
-"""CLI: serve (stdio or loopback HTTP), readiness, add-token."""
+"""CLI: serve (stdio or loopback HTTP), readiness, add-token, oauth, ghl-acceptance record."""
 
 from __future__ import annotations
 
@@ -188,6 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     oa_sub.add_parser("clients", help="list registered clients (no secrets)")
     rv = oa_sub.add_parser("revoke-client", help="delete a client and revoke all its tokens")
     rv.add_argument("client_id")
+    ga = sub.add_parser("ghl-acceptance", help="record the separate browser validation of a Gusten build's GHL page")
+    ga_sub = ga.add_subparsers(dest="ga_cmd", required=True)
+    gr = ga_sub.add_parser("record", help="validate a browser report (JSON) against the job's validated draft and store it")
+    gr.add_argument("job_id")
+    gr.add_argument("report", type=Path)
     a = ap.parse_args(argv)
 
     try:
@@ -217,6 +222,15 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "oauth":
         return _oauth_cmd(cfg, a)
+
+    if a.cmd == "ghl-acceptance":
+        from .ghl_acceptance import record_file
+        try:
+            print(json.dumps(record_file(cfg, a.job_id, a.report), indent=2))
+        except (OSError, ValueError) as e:
+            print(f"ghl acceptance refused: {e}", file=sys.stderr)
+            return 1
+        return 0
 
     from .server import build_server
 

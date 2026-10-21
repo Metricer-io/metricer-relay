@@ -12,9 +12,14 @@ pointed at an unreachable address, so no request could reach a model:
 
 Gusten builds (gusten_funnel_build_v1) are the one exception to "no tools": Read/Edit/Write
 limited by permission rules to out/build/, and Bash limited to the image's fixed
-`relay-build-preview` command. That argv has NOT been checked against the installed CLI yet;
-real Gusten runs stay blocked at inspection until it is. The parser enforces the same limits on
-every tool call in the event stream, and Relay checks the out/ tree after the run.
+`relay-build-preview` command. That argv was checked on a Mac against Claude Code 2.1.304 (not
+the image's 2.1.303) on 21 Oct 2026: every flag parses; init offers exactly Bash, Edit, Read,
+StructuredOutput and Write with no MCP servers in dontAsk mode; a Write under out/build/ was
+allowed, a Write to out/ and a Read outside the job folder were denied, and the preview command
+was permitted. But `echo hi` also ran with no rule allowing it: the CLI auto-allows some read-only
+commands, so the Bash rule alone does not confine Bash. Real Gusten runs stay blocked at inspection.
+The parser enforces the limits on every tool call in the event stream (any other command makes the
+job output_invalid), and Relay checks the out/ tree after the run.
 """
 
 from __future__ import annotations

@@ -89,7 +89,7 @@ def gusten_build(ids, out_dir, mode):
     shots = [{"viewport": v, "width": w, "height": h, "path": f"out/preview/{v}.png", "sha256": put(f"out/preview/{v}.png", png(w, h))}
              for v, (w, h) in (("desktop", (1440, 900)), ("mobile", (390, 844)))]
     cta = {"label": "Book a demo", "colour_hex": "#1A73E8", "destination": "#booking (booking section on this page)",
-           "editable_in_ghl": True, "native_button": True}
+           "planned_ghl_element": "Button"}
     b = {"status": "draft", "objective": "Synthetic funnel build plumbing test", "approved_source_references": ids,
          "missing_inputs": ["Real approved funnel brief"], "review_notice": CONTENT_NOTICE,
          "build_files": files,
@@ -99,13 +99,16 @@ def gusten_build(ids, out_dir, mode):
                           {"section": "hero", "ghl_native_element": "Paragraph", "content_ref": "hero p"},
                           {"section": "hero", "ghl_native_element": "Button", "content_ref": "hero .button"},
                           {"section": "booking", "ghl_native_element": "Form", "content_ref": "#demo-form"}],
-         "qa": {"forms": [{"id": "demo-form", "fields": ["name", "email"], "required_ok": True, "submit_target_described": True}],
-                "buttons": [{**cta, "label": "Request demo", "destination": "GHL form submit (target set in GHL)"}],
-                "ctas": [cta],
-                "viewport_checks": {"desktop": {"result": "pass", "issues": []}, "mobile": {"result": "pass", "issues": []}},
-                "overall": "pass"}}
+         "local_preview_qa": {"forms": [{"id": "demo-form", "fields": ["name", "email"], "required_ok": True, "submit_target_described": True}],
+                              "buttons": [{**cta, "label": "Request demo", "destination": "GHL form submit (target set in GHL)"}],
+                              "ctas": [cta],
+                              "viewport_checks": {"desktop": {"result": "pass", "issues": []}, "mobile": {"result": "pass", "issues": []}},
+                              "overall": "pass"},
+         "ghl_acceptance": "unverified"}
     if mode == "gusten_non_native":  # an image link styled as a button, still marked pass
-        b["qa"]["ctas"][0]["native_button"] = False
+        b["local_preview_qa"]["ctas"][0]["planned_ghl_element"] = "Image"
+    elif mode == "gusten_self_verified":  # the worker tries to vouch for GHL editability itself
+        b["ghl_acceptance"] = "verified"
     elif mode == "gusten_bad_hash":
         b["build_files"][1]["sha256"] = "0" * 64
     elif mode == "gusten_escape":
@@ -113,8 +116,8 @@ def gusten_build(ids, out_dir, mode):
     elif mode == "gusten_blocked":
         b.update(status="blocked", build_files=[], ghl_assembly=[], missing_inputs=["Approved JP copy for the page"],
                  preview={"local_preview_path": "", "screenshots": [], "notes": "Not built: copy missing."},
-                 qa={"forms": [], "buttons": [], "ctas": [], "overall": "blocked",
-                     "viewport_checks": {"desktop": {"result": "not_run", "issues": []}, "mobile": {"result": "not_run", "issues": []}}})
+                 local_preview_qa={"forms": [], "buttons": [], "ctas": [], "overall": "blocked",
+                                   "viewport_checks": {"desktop": {"result": "not_run", "issues": []}, "mobile": {"result": "not_run", "issues": []}}})
     return b
 
 

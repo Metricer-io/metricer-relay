@@ -72,18 +72,32 @@ def test_contract_accepts_a_valid_build_and_its_files(tmp_path):
     ws, obj = built(tmp_path)
     out = check(obj)
     verify_build_files(ws, out)
-    assert out.qa.overall == "pass" and {s.viewport for s in out.preview.screenshots} == {"desktop", "mobile"}
+    assert out.local_preview_qa.overall == "pass" and {s.viewport for s in out.preview.screenshots} == {"desktop", "mobile"}
+    assert out.ghl_acceptance == "unverified"
 
 
-@pytest.mark.parametrize("group,flag", [("ctas", "native_button"), ("ctas", "editable_in_ghl"),
-                                        ("buttons", "native_button"), ("buttons", "editable_in_ghl")])
-def test_non_native_or_non_editable_button_cannot_pass(tmp_path, group, flag):
+@pytest.mark.parametrize("group", ["ctas", "buttons"])
+def test_button_not_planned_as_native_ghl_button_cannot_pass(tmp_path, group):
     _, obj = built(tmp_path)
-    obj["qa"][group][0][flag] = False
+    obj["local_preview_qa"][group][0]["planned_ghl_element"] = "Image"
     with pytest.raises(ContractViolation, match="overall must be fail"):
         check(obj)
-    obj["qa"]["overall"] = "fail"  # flagged honestly: a valid build that failed QA
-    assert check(obj).qa.overall == "fail"
+    obj["local_preview_qa"]["overall"] = "fail"  # flagged honestly: a valid build that failed QA
+    assert check(obj).local_preview_qa.overall == "fail"
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda o: o.update(ghl_acceptance="verified"),
+    lambda o: o.update(ghl_acceptance="rejected"),
+    lambda o: o["local_preview_qa"]["ctas"][0].update(editable_in_ghl=True),
+    lambda o: o["local_preview_qa"]["buttons"][0].update(native_button=True),
+    lambda o: o.update(qa=o["local_preview_qa"]),
+])
+def test_worker_cannot_mark_ghl_editability_verified(tmp_path, mutate):
+    _, obj = built(tmp_path)
+    mutate(obj)
+    with pytest.raises(ContractViolation):
+        check(obj)
 
 
 @pytest.mark.parametrize("path", ["out/build/../manifest.json", "/etc/passwd", "out/build/.hidden.html",
@@ -113,7 +127,7 @@ def test_blocked_state_needs_missing_inputs_and_no_content(tmp_path):
     _, obj = built(tmp_path, "gusten_blocked")
     assert check(obj).status == "blocked"
     for mutate in (lambda o: o.update(missing_inputs=[]),
-                   lambda o: o["qa"].update(overall="pass"),
+                   lambda o: o["local_preview_qa"].update(overall="pass"),
                    lambda o: o["ghl_assembly"].append({"section": "hero", "ghl_native_element": "Headline", "content_ref": "h1"})):
         bad = copy.deepcopy(obj)
         mutate(bad)
@@ -175,10 +189,11 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
     assert svc.get_status(jid, "test")["state"] == "succeeded"
     res = svc.get_result(jid, "test")
     assert res["state"] == "succeeded", res
-    qa = res["summary"]["qa"]
+    qa = res["summary"]["local_preview_qa"]
     assert qa["overall"] == "pass" and qa["ctas"][0] == {"label": "Book a demo", "colour_hex": "#1A73E8",
                                                          "destination": "#booking (booking section on this page)",
-                                                         "editable_in_ghl": True, "native_button": True}
+                                                         "planned_ghl_element": "Button"}
+    assert res["summary"]["ghl_acceptance"] == "unverified" and res["ghl_acceptance"]["status"] == "unverified"
     draft = svc.get_full_draft(jid, "test")
     assert draft["complete"] and json.loads(draft["content"])["preview"]["local_preview_path"] == "out/build/index.html"
     ws = svc.workspace(tid)
@@ -217,6 +232,7 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
 
 
 @pytest.mark.parametrize("mode,needle", [("gusten_non_native", "overall must be fail"),
+                                         ("gusten_self_verified", "ghl_acceptance"),
                                          ("gusten_bad_hash", "sha256 differs"),
                                          ("gusten_escape", "plain relative files")])
 async def test_bad_builds_are_output_invalid(make_svc, gusten_root, mode, needle):
@@ -408,8 +424,9 @@ def test_staging_accepts_gusten_with_reference_sources(tmp_path):
 def test_claude_image_pins_the_headless_browser_and_preview_command():
     text = (ROOT / "deploy/vps/Dockerfile.worker").read_text()
     fetch = text.split("AS fetch-browser\n", 1)[1].split("FROM ", 1)[0]
-    assert "ARG CHROME_HEADLESS_VERSION\n" in fetch and "ARG CHROME_HEADLESS_SHA256\n" in fetch  # no default: fails closed
-    assert "sha256sum -c -" in fetch
+    assert "ARG CHROME_HEADLESS_VERSION=156.0.8078.47\n" in fetch
+    assert "ARG CHROME_HEADLESS_SHA256=0d5acc62c3e213f8c87d3c298d66ffcf9a236d12ea4b9f85318bf85dbc279daa\n" in fetch
+    assert "grep -Eq '^[0-9a-f]{64}$'" in fetch and "sha256sum -c -" in fetch  # malformed pin or mismatch fails closed
     claude = text.split("AS claude\n", 1)[1].split("FROM ", 1)[0]
     assert "COPY --from=fetch-browser /opt/chrome-headless-shell /opt/chrome-headless-shell" in claude
     assert "COPY --chmod=0755 deploy/vps/relay-build-preview /usr/local/bin/relay-build-preview" in claude

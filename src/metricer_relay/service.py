@@ -79,8 +79,6 @@ class TaskService:
             raise RelayError("content roles currently require worker='codex'; Claude stays limited to Russell and Gusten")
         if worker not in ("codex", "claude"):
             raise RelayError("worker must be 'codex' or 'claude'")
-        if worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
-            raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
         if output_contract != expected_contract:
             raise RelayError(f"output_contract must be {expected_contract!r} for this role")
         objective = objective.strip()
@@ -96,6 +94,9 @@ class TaskService:
             pol = dispatch.match(self.cfg, fields)
         except (OSError, ValueError) as e:
             raise RelayError(f"content dispatch policy unavailable: {e}"[:500]) from None
+        # A dispatcher-routed task runs on the private side; this relay needs no worker of its own.
+        if pol is None and worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
+            raise RelayError("the claude worker is not enabled in this relay's config ([claude] backend)")
         if pol is not None:  # reviewed real files live only on the private side; the policy names them
             problems = dispatch.task_problems(pol, fields)
             if problems:
@@ -347,10 +348,13 @@ class TaskService:
         res = j["result"] or {}
         extra = {}
         if j["state"] == "succeeded" and self.store.get_task(j["task_id"])["output_contract"] == GUSTEN_CONTRACT:
+            from . import ghl_acceptance
             try:  # what get_build_file(file_index) serves, from the hash-pinned draft
                 extra["build_file_index"] = build_file_list(json.loads(self._pinned_draft(j, 0)[0]))
             except RelayError as e:
                 extra["build_file_index_error"] = str(e)
+            # Never from the worker: only a recorded browser validation of the GHL page can change it.
+            extra["ghl_acceptance"] = ghl_acceptance.read(self.cfg, self.store, j)
         return {"job_id": j["id"], "task_id": j["task_id"], "state": j["state"], "error": j["error"], **extra,
                 "summary": res.get("summary"), "artifacts": res.get("artifacts", []), "notes": res.get("notes", []),
                 "model": res.get("model"),

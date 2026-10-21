@@ -100,8 +100,9 @@ def build_content_prompt(task: dict, contexts: list[LoadedContext], synthetic: b
          "report missing inputs rather than inventing them. Use p3-header only for explicitly selected text-and-waves slides. "
          "Use p3-labelled-steps only for the existing three-step diagram. Other layouts have visual=null.\n") if role=="garyvee" else "",
         ("For Gusten builds: list every file with its sha256 and bytes, one 1440x900 desktop and one 390x844 mobile screenshot, "
-         "and map every block to a native GHL element. QA lists every button and CTA with label, colour and destination; "
-         "any button that is not a native, GHL-editable button makes qa.overall fail.\n") if role == "gusten" else "",
+         "and map every block to a native GHL element. local_preview_qa lists every button and CTA with label, colour, destination "
+         "and planned_ghl_element; any button or CTA not planned as a native GHL Button makes local_preview_qa.overall fail. "
+         "ghl_acceptance is always \"unverified\": you cannot check GHL editability, a separate browser validation does.\n") if role == "gusten" else "",
         f"Return one JSON object matching {task['output_contract']}. review_notice must be exactly: {NOTICE}\n",
         f"approved_source_references may cite only: {', '.join(refs)}\n",
         "SYNTHETIC fixture: plumbing only, not company knowledge.\n" if synthetic else "",

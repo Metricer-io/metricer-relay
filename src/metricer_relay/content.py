@@ -317,11 +317,12 @@ class FormCheck(Strict):
 
 
 class ButtonCheck(Strict):
+    """What the worker can see in its local preview. Whether GHL renders a native, editable button is
+    not knowable from here: that is ghl_acceptance, set only by a separate browser validation."""
     label: Line
     colour_hex: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
     destination: Line
-    editable_in_ghl: bool
-    native_button: bool
+    planned_ghl_element: Literal[GHL_ELEMENTS] = Field(description="The native GHL element this will be built with; buttons and CTAs must be Button.")
 
 
 class ViewportCheck(Strict):
@@ -334,7 +335,7 @@ class ViewportChecks(Strict):
     mobile: ViewportCheck
 
 
-class BuildQA(Strict):
+class LocalPreviewQA(Strict):
     forms: Annotated[list[FormCheck], Field(max_length=10)]
     buttons: Annotated[list[ButtonCheck], Field(max_length=30)]
     ctas: Annotated[list[ButtonCheck], Field(max_length=30)]
@@ -342,15 +343,21 @@ class BuildQA(Strict):
     overall: Literal["pass", "fail", "blocked"]
 
 
+GHL_UNVERIFIED = "unverified"
+
+
 class GustenBuild(BaseDraft):
     build_files: Annotated[list[BuildFile], Field(max_length=40)]
     preview: Preview
     ghl_assembly: Annotated[list[GhlBlock], Field(max_length=60)]
-    qa: BuildQA
+    local_preview_qa: LocalPreviewQA = Field(description="QA of the local preview only (worker-reported).")
+    ghl_acceptance: Literal[GHL_UNVERIFIED] = Field(description="Always 'unverified'. Native editability in GHL is "
+                                                     "checked by a separate browser validation, never by this worker.")
 
     @model_validator(mode="after")
     def build_state(self):
-        qa, vp = self.qa, (self.qa.viewport_checks.desktop, self.qa.viewport_checks.mobile)
+        qa = self.local_preview_qa
+        vp = (qa.viewport_checks.desktop, qa.viewport_checks.mobile)
         if self.status == "blocked":
             if (self.build_files or self.ghl_assembly or self.preview.screenshots or self.preview.local_preview_path
                     or qa.forms or qa.buttons or qa.ctas):
@@ -369,11 +376,40 @@ class GustenBuild(BaseDraft):
             raise ValueError("draft build requires a GHL assembly map and at least one CTA in QA")
         if qa.overall == "blocked" or any(v.result == "not_run" for v in vp):
             raise ValueError("draft build must report pass or fail for QA and both viewports")
-        failed = (any(not (b.native_button and b.editable_in_ghl) for b in qa.buttons + qa.ctas)
+        failed = (any(b.planned_ghl_element != "Button" for b in qa.buttons + qa.ctas)
                   or any(not f.required_ok for f in qa.forms) or any(v.result == "fail" for v in vp))
         if failed and qa.overall != "fail":
-            raise ValueError("qa overall must be fail when a button or CTA is not a native editable GHL button, a form fails or a viewport fails")
+            raise ValueError("local_preview_qa overall must be fail when a button or CTA is not planned as a native GHL Button, "
+                             "a form fails or a viewport fails")
         return self
+
+
+class GhlButtonAcceptance(Strict):
+    label: Line
+    native_button: bool
+    editable_in_ghl: bool
+
+
+class GhlAcceptanceReport(Strict):
+    """Written by the separate browser validation of the assembled GHL page (operator CLI
+    `ghl-acceptance record`), never by the build worker. Pinned to one validated draft."""
+    job_id: Annotated[str, StringConstraints(pattern=r"^job_[0-9a-f]{20}$")]
+    draft_sha256: Sha256
+    validator: Literal["browser"]
+    ghl_page_url: Annotated[str, StringConstraints(pattern=r"^https://[A-Za-z0-9.-]+(/[A-Za-z0-9._~/?#&=%+-]*)?$", max_length=400)]
+    checked_at: Annotated[int, Field(ge=1_700_000_000)]
+    buttons: Annotated[list[GhlButtonAcceptance], Field(min_length=1, max_length=60)]
+    notes: Annotated[str, StringConstraints(max_length=2000)]
+
+
+def ghl_acceptance_status(report: GhlAcceptanceReport, draft: GustenBuild) -> str:
+    """'verified' only when every button and CTA of the draft was seen on the GHL page as a native, editable
+    button; otherwise 'rejected'. Raises ValueError when the report does not cover the draft's buttons."""
+    want = {b.label for b in draft.local_preview_qa.buttons + draft.local_preview_qa.ctas}
+    seen = {b.label: b for b in report.buttons}
+    if not want or want - set(seen):
+        raise ValueError("the acceptance report must cover every button and CTA label of the validated draft")
+    return "verified" if all(seen[label].native_button and seen[label].editable_in_ghl for label in want) else "rejected"
 
 
 MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory, GUSTEN_CONTRACT: GustenBuild}

@@ -5,8 +5,7 @@
 #   docker build -f deploy/vps/Dockerfile.worker --target claude -t metricer-relay-worker:claude-2.1.303 .
 #   docker build -f deploy/vps/Dockerfile.worker --target claude-fake -t metricer-relay-worker:claude-fake .
 #   docker build -f deploy/vps/Dockerfile.worker --target egress-proxy -t metricer-relay-worker:egress-proxy .
-#   (the claude stages need the headless browser pin first, see fetch-browser below:
-#    --build-arg CHROME_HEADLESS_VERSION=<version> --build-arg CHROME_HEADLESS_SHA256=<sha256>)
+#   (the claude stages include the pinned headless browser, see fetch-browser below)
 # Everything is pinned: the base image by digest, Codex, Claude Code and the headless browser by version and SHA-256.
 # The codex and fake stages are unchanged by the Claude stages (same layers, same image ids).
 # TLS: the image's own ca-certificates bundle is used; nothing from the host is mounted.
@@ -55,11 +54,14 @@ RUN curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/claude \
  && install -m 0755 /tmp/claude /usr/local/bin/claude
 
 # Headless browser for Gusten preview screenshots only (deploy/vps/relay-build-preview).
-# Chrome for Testing publishes no checksums, so the SHA-256 is recorded by the operator from a
-# verified first download, like the Claude pin above. There is no default: the build fails closed.
+# Chrome for Testing publishes no checksums, so the SHA-256 was recorded from a verified first download:
+# Stable 156.0.8078.47 (r1706539) from
+# https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json
+# (fetched 21 Oct 2026; zip size 125799226, MD5 matched the bucket's x-goog-hash md5=qG2ysAOQo25AsPRPN6F4nw==).
+# The build still fails closed on a missing or malformed pin or a checksum mismatch.
 FROM ${BASE} AS fetch-browser
-ARG CHROME_HEADLESS_VERSION
-ARG CHROME_HEADLESS_SHA256
+ARG CHROME_HEADLESS_VERSION=156.0.8078.47
+ARG CHROME_HEADLESS_SHA256=0d5acc62c3e213f8c87d3c298d66ffcf9a236d12ea4b9f85318bf85dbc279daa
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip \
  && rm -rf /var/lib/apt/lists/*
 RUN [ -n "${CHROME_HEADLESS_VERSION}" ] && echo "${CHROME_HEADLESS_SHA256}" | grep -Eq '^[0-9a-f]{64}$' \

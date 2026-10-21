@@ -10,6 +10,11 @@ the helper's readiness checks all passing, provider-only egress in enforce mode 
 proxy ready, and the dedicated Codex login using ChatGPT (no API key). The run itself is the
 existing bounded pipeline: one job, 300 s cap, no tools, validated output. The result packet carries
 the validated draft and its SHA-256; the endpoint validates it again and checks the hash.
+
+Gusten (role gusten, worker claude) uses the same admission with the Claude family's readiness
+(enforce-mode egress, proxy, dedicated Claude login) and the confined build tools. Before the result
+packet, each listed build file and screenshot is copied to outbox/<task_id>.files/ (see
+dispatch.export_build_files). Real Gusten runs stay blocked at inspection (snapshot.py).
 """
 from __future__ import annotations
 
@@ -23,7 +28,7 @@ from pathlib import Path
 
 from . import dispatch
 from .config import RelayConfig, load_config
-from .content import ROLE_CONTRACTS
+from .content import BUILD_ROLE_CONTRACTS, GustenBuild
 from .snapshot import sha256
 
 REQUEST_KEYS = {"task_id", "job_id", "caller", "role_id", "objective", "context_ids", "output_contract",
@@ -72,27 +77,33 @@ class Dispatcher:
             raise ValueError("malformed request")
         role = req["role_id"]
         if (req["caller"] != pol.caller or role not in pol.raw["roles"] or req["context_ids"] != pol.context_ids(role)
-                or req["output_contract"] != ROLE_CONTRACTS[role] or req["policy_sha256"] != pol.sha256):
+                or req["output_contract"] != dispatch.ROUTE_CONTRACTS[role] or req["policy_sha256"] != pol.sha256):
             raise ValueError("request does not match the reviewed policy (caller, role, contexts, contract or policy version)")
+        if dispatch.route_worker(role) == "claude" and self.cfg.claude_backend == "off":
+            raise ValueError("this dispatcher has no Claude worker ([claude] backend is off)")
         if not isinstance(req["objective"], str) or not 0 < len(req["objective"].strip()) <= self.cfg.limits.max_objective_chars:
             raise ValueError("objective missing or too long")
         if not isinstance(req["created_at"], (int, float)) or not 0 <= self.now() - req["created_at"] <= MAX_REQUEST_AGE_S:
             raise ValueError("request is stale; ask for a new task")
         return req, sha256(raw)
 
-    def _readiness(self) -> list[str]:
+    def _readiness(self, family: str = "codex") -> list[str]:
         from .workers.container import helper_check
         if dispatch.egress_mode(self.cfg) != "enforce":
             return ["provider-only egress is not in enforce mode"]
-        checks = helper_check(self.cfg, "codex")
+        checks = helper_check(self.cfg, family)
+        p = "container_claude_" if family == "claude" else "container_"  # the helper prefixes Claude results
         problems = [f"{k}: {v.get('detail', '')}"[:200] for k, v in checks.items() if not v.get("ok")]
         if not checks:
             problems.append("helper readiness check did not answer")
-        if not checks.get("container_egress_mode", {}).get("detail", "").startswith("enforce"):
+        if not checks.get(p + "egress_mode", {}).get("detail", "").startswith("enforce"):
             problems.append("helper does not report enforce-mode egress")
-        if not checks.get("container_egress_proxy", {}).get("ok"):
+        if not checks.get(p + "egress_proxy", {}).get("ok"):
             problems.append("egress proxy is not ready")
-        if "ChatGPT" not in checks.get("container_codex_auth", {}).get("detail", ""):
+        if family == "claude":
+            if not checks.get(p + "auth", {}).get("ok"):
+                problems.append("the dedicated Claude login is not in place (relay-worker-run login claude)")
+        elif "ChatGPT" not in checks.get("container_codex_auth", {}).get("detail", ""):
             problems.append("the dedicated Codex login is not a ChatGPT subscription login; no API-key fallback")
         return problems
 
@@ -114,7 +125,7 @@ class Dispatcher:
             problem = self.allowance_problem(pol)
             if problem:
                 raise ValueError(problem)
-            problems = self.readiness()
+            problems = self.readiness(dispatch.route_worker(req["role_id"]))
             if problems:
                 raise ValueError("not ready, nothing launched: " + "; ".join(problems))
             result.update(await self._run(tid, req, pol))
@@ -128,18 +139,20 @@ class Dispatcher:
         from .service import TaskService
         svc = TaskService(self.cfg)  # takes the data folder lock: one relay process, one job
         caller = dispatch.DISPATCH_CALLER_PREFIX + tid
+        worker = dispatch.route_worker(req["role_id"])
         try:
-            sub = svc.submit_task(relay_opt_in=True, role_id=req["role_id"], worker="codex", objective=req["objective"],
+            sub = svc.submit_task(relay_opt_in=True, role_id=req["role_id"], worker=worker, objective=req["objective"],
                                   context_ids=req["context_ids"], output_contract=req["output_contract"],
                                   idempotency_key=f"dispatch-{tid}", caller=caller)
             m = svc.inspect_context(sub["task_id"], caller)
             if not m["ready"]:
                 raise ValueError("private manifest blocked: " + "; ".join(m["manifest"]["problems"])[:400])
-            # Metadata-only account check needs the helper's confined workspace too.
-            probe_ws = svc.workspace(sub["task_id"])
-            (probe_ws / "out").mkdir(parents=True, mode=0o700, exist_ok=True)
-            from .images.provider import subscription_readiness
-            await subscription_readiness(self.cfg.container_helper, self.cfg.container_helper_conf, sub["task_id"], pol.model)
+            if worker == "codex":
+                # Metadata-only account check needs the helper's confined workspace too.
+                probe_ws = svc.workspace(sub["task_id"])
+                (probe_ws / "out").mkdir(parents=True, mode=0o700, exist_ok=True)
+                from .images.provider import subscription_readiness
+                await subscription_readiness(self.cfg.container_helper, self.cfg.container_helper_conf, sub["task_id"], pol.model)
             self._mark("launched", tid, f"{self.now()}\n")  # counts against the allowance from here on
             job = await svc.start_job(sub["task_id"], m["manifest_hash"], caller)
             deadline = time.monotonic() + RUN_WAIT_S
@@ -163,6 +176,10 @@ class Dispatcher:
                 draft = f.read(4 * self.cfg.limits.max_output_bytes + 1)
             if sha256(draft) != want:
                 raise ValueError("validated draft changed before delivery")
+            if req["role_id"] in BUILD_ROLE_CONTRACTS:  # files first: the packet below marks the delivery complete
+                dispatch._trusted_dirs(self.box / "outbox", os.geteuid())
+                out["build_bytes"] = dispatch.export_build_files(self.cfg, tid, svc.workspace(sub["task_id"]),
+                                                                 GustenBuild.model_validate_json(draft))
             out.update(draft=json.loads(draft), draft_sha256=want)
             return out
         finally:

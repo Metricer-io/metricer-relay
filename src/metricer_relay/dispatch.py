@@ -16,6 +16,13 @@ Policy file (root-owned, not writable by others), e.g. /etc/metricer-relay/conte
 
 Production policies use version 2 and may set expires_at/max_runs_total/max_runs_per_day
 to null to remove Relay's temporary usage gates. All other policy checks still apply.
+
+Gusten (funnel build) takes the same route on the Claude worker: the policy then also pins
+"claude_model" and lists a "gusten" role with at least one reference (the approved structure or copy).
+Its build files and screenshots travel separately from the JSON packet: the dispatcher copies each
+listed, hash-checked file to outbox/<task_id>.files/<sha256> before it posts the result, and the
+endpoint copies them into its own task folder only if every one matches the validated draft, so
+get_build_file serves them like a local build. Real Gusten runs stay blocked at inspection.
 """
 from __future__ import annotations
 
@@ -30,12 +37,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .config import RelayConfig
-from .content import ROLE_CONTRACTS
+from .content import BUILD_ROLE_CONTRACTS, MAX_BUILD_FILE_BYTES, ROLE_CONTRACTS, BuildFileError
 from .snapshot import canonical, sha256
 
 OWNER_UID = 0  # the policy's owner (tests substitute their own uid)
 MAX_POLICY = 64_000
 MAX_PACKET = 128_000
+MAX_DELIVERY_BYTES = 25_000_000  # all build files and screenshots of one Gusten job
+ROUTE_CONTRACTS = {**ROLE_CONTRACTS, **BUILD_ROLE_CONTRACTS}
+ROUTE_WORKERS = {"gusten": "claude"}  # every other routed role runs on Codex
 TASK_RE = re.compile(r"task_[0-9a-f]{20}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
 CALLER_RE = re.compile(r"oauth:[A-Za-z0-9._-]{8,128}")
@@ -57,11 +67,18 @@ class Policy:
     def model(self) -> str:
         return self.raw["codex_model"]
 
+    def model_for(self, role: str) -> str | None:
+        return self.raw.get("claude_model") if route_worker(role) == "claude" else self.raw["codex_model"]
+
     def contexts(self, role: str) -> list[dict]:
         return self.raw["roles"].get(role, {}).get("context", [])
 
     def context_ids(self, role: str) -> list[str]:
         return [c["id"] for c in self.contexts(role)]
+
+
+def route_worker(role: str) -> str:
+    return ROUTE_WORKERS.get(role, "codex")
 
 
 def _owned_file(path: Path, owner: int, max_bytes: int) -> bytes:
@@ -97,13 +114,17 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
     p = json.loads(raw)
     if not isinstance(p, dict) or type(p.get("version")) is not int or p["version"] not in (1, 2):
         raise ValueError("content dispatch policy must be a version 1 or 2 object")
-    if set(p) != {"version", "caller", "codex_model", "expires_at", "max_runs_total", "max_runs_per_day",
-                  "endpoint_uid", "dispatcher_uid", "package", "roles"}:
+    required = {"version", "caller", "codex_model", "expires_at", "max_runs_total", "max_runs_per_day",
+                "endpoint_uid", "dispatcher_uid", "package", "roles"}
+    if not required <= set(p) <= required | {"claude_model"}:
         raise ValueError("content dispatch policy has missing or unknown keys")
     if not isinstance(p["caller"], str) or not CALLER_RE.fullmatch(p["caller"]):
         raise ValueError("policy caller must be one OAuth client (oauth:<client_id>)")
     if not isinstance(p["codex_model"], str) or not MODEL_RE.fullmatch(p["codex_model"]):
         raise ValueError("policy codex_model must be a pinned model name")
+    claude_roles = isinstance(p["roles"], dict) and any(route_worker(r) == "claude" for r in p["roles"])
+    if ("claude_model" in p or claude_roles) and (not isinstance(p.get("claude_model"), str) or not MODEL_RE.fullmatch(p["claude_model"])):
+        raise ValueError("policy claude_model must be a pinned model name (required for gusten)")
     for k in ("endpoint_uid", "dispatcher_uid"):
         if isinstance(p[k], bool) or not isinstance(p[k], (int, float)) or p[k] < 0:
             raise ValueError(f"policy {k} must be a non-negative number")
@@ -116,8 +137,8 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
             or not all(isinstance(v, str) and v for v in pkg.values())):
         raise ValueError("policy package must name an approved package (id, version, status)")
     roles = p["roles"]
-    if not isinstance(roles, dict) or not roles or not set(roles) <= set(ROLE_CONTRACTS):
-        raise ValueError("policy roles must be content roles: " + ", ".join(ROLE_CONTRACTS))
+    if not isinstance(roles, dict) or not roles or not set(roles) <= set(ROUTE_CONTRACTS):
+        raise ValueError("policy roles must be content roles: " + ", ".join(ROUTE_CONTRACTS))
     for role, r in roles.items():
         ctx = r.get("context") if isinstance(r, dict) and set(r) == {"context"} else None
         if not isinstance(ctx, list) or not 1 <= len(ctx) <= 20:
@@ -134,6 +155,8 @@ def load_policy(path: Path, now: float | None = None) -> Policy:
             raise ValueError("personal facts are restricted to jame-preneur")
         if not any(c["type"] in ("instruction", "skill") for c in ctx):
             raise ValueError(f"policy role {role} has no instruction")
+        if role in BUILD_ROLE_CONTRACTS and not any(c["type"] == "reference" for c in ctx):
+            raise ValueError(f"policy role {role} needs a reference (the approved structure or copy it builds)")
         if sum(c["chars"] for c in ctx) > 16_000:
             raise ValueError(f"policy role {role} exceeds the 16,000-character context limit")
     return Policy(raw=p, sha256=sha256(raw))
@@ -148,7 +171,7 @@ def configured(cfg: RelayConfig) -> bool:
 def match(cfg: RelayConfig, task: dict) -> Policy | None:
     """The policy if this endpoint task takes the dispatcher route, else None. Raises ValueError when
     the route is configured but its policy cannot be trusted (never falls back silently)."""
-    if not configured(cfg) or task["role_id"] not in ROLE_CONTRACTS or task["worker"] != "codex":
+    if not configured(cfg) or task["role_id"] not in ROUTE_CONTRACTS or task["worker"] != route_worker(task["role_id"]):
         return None
     pol = load_policy(cfg.content_policy)
     return pol if list(task["context_ids"]) == pol.context_ids(task["role_id"]) else None
@@ -158,7 +181,7 @@ def task_problems(pol: Policy, task: dict) -> list[str]:
     problems = []
     if task["caller"] != pol.caller:
         problems.append("this route is pinned to another OAuth client")
-    if task["output_contract"] != ROLE_CONTRACTS.get(task["role_id"]):
+    if task["output_contract"] != ROUTE_CONTRACTS.get(task["role_id"]):
         problems.append("output_contract does not match the role")
     if list(task["context_ids"]) != pol.context_ids(task["role_id"]):
         problems.append("context ids differ from the reviewed set")
@@ -171,9 +194,12 @@ def manifest(cfg: RelayConfig, pol: Policy, task: dict) -> dict:
     ctx = pol.contexts(task["role_id"])
     code = sha256(b"".join(Path(m.__file__).read_bytes() for m in (snapshot, content)))
     problems = task_problems(pol, task)
+    worker = route_worker(task["role_id"])
+    extra = {"delivery": "build files and screenshots are copied from the dispatcher only if each matches "
+                         "the validated draft's sha256; get_build_file serves them"} if task["role_id"] in BUILD_ROLE_CONTRACTS else {}
     return {
-        "task_id": task["id"], "role_id": task["role_id"], "worker": "codex",
-        "worker_backend": f"codex:private-dispatcher (model {pol.model}; endpoint launches no worker)",
+        "task_id": task["id"], "role_id": task["role_id"], "worker": worker, **extra,
+        "worker_backend": f"{worker}:private-dispatcher (model {pol.model_for(task['role_id'])}; endpoint launches no worker)",
         "caller": task["caller"], "objective": task["objective"], "objective_label": "proposed brief",
         "output_contract": task["output_contract"],
         "output_schema_sha256": sha256(schema_bytes(task["output_contract"])),
@@ -202,9 +228,9 @@ def request_packet(task: dict, manifest_hash: str, job_id: str, pol: Policy) -> 
             "policy_sha256": pol.sha256, "created_at": time.time()}
 
 
-def write_new(path: Path, value: dict | bytes) -> None:
+def write_new(path: Path, value: dict | bytes, max_bytes: int = MAX_PACKET) -> None:
     data = value if isinstance(value, bytes) else canonical(value)
-    if len(data) > MAX_PACKET:
+    if len(data) > max_bytes:
         raise ValueError("packet too big")
     # Publish only complete bytes. Readers never see an empty/partial result packet.
     import uuid
@@ -219,6 +245,66 @@ def write_new(path: Path, value: dict | bytes) -> None:
         os.link(temp, path, follow_symlinks=False)  # atomic, refuses every existing destination
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _listed_files(draft) -> list[tuple[str, str]]:
+    """(path, sha256) of every file a validated Gusten draft lists: build files, then screenshots."""
+    return [(f.path, f.sha256) for f in draft.build_files] + [(s.path, s.sha256) for s in draft.preview.screenshots]
+
+
+def build_files_dir(cfg: RelayConfig, task_id: str) -> Path:
+    if not TASK_RE.fullmatch(task_id):
+        raise ValueError("invalid task id")
+    return cfg.content_dispatch_dir / "outbox" / f"{task_id}.files"
+
+
+def export_build_files(cfg: RelayConfig, task_id: str, ws: Path, draft) -> int:
+    """Dispatcher side, before the result packet: copy each listed file of the validated draft from the
+    job folder to outbox/<task_id>.files/<sha256>, re-checking every hash. Returns the bytes copied."""
+    from .content import read_build_file
+    dest = build_files_dir(cfg, task_id)
+    dest.mkdir(mode=0o750)  # new for this request; refuses an existing folder
+    os.chmod(dest, 0o750)
+    total = 0
+    for path, digest in _listed_files(draft):
+        raw = read_build_file(ws, path)
+        if sha256(raw) != digest:
+            raise BuildFileError(f"build file {path} changed before delivery")
+        total += len(raw)
+        if total > MAX_DELIVERY_BYTES:
+            raise BuildFileError(f"build files exceed {MAX_DELIVERY_BYTES} bytes")
+        try:
+            write_new(dest / digest, raw, MAX_BUILD_FILE_BYTES)
+        except FileExistsError:  # two listed files with the same bytes
+            pass
+    return total
+
+
+def import_build_files(cfg: RelayConfig, pol: Policy, task: dict, ws: Path, draft) -> None:
+    """Endpoint side: copy the dispatcher's files into this task folder at their listed paths, only when
+    each is the dispatcher's own regular file with the listed sha256, then verify them as a local build."""
+    from .content import verify_build_files
+    files = _listed_files(draft)
+    if not files:
+        return
+    owner = pol.raw["dispatcher_uid"]
+    src = build_files_dir(cfg, task["id"])
+    _trusted_dirs(src, owner)
+    total = 0
+    for path, digest in files:
+        try:
+            raw = _owned_file(src / digest, owner, MAX_BUILD_FILE_BYTES)
+        except FileNotFoundError:
+            raise BuildFileError(f"the dispatcher did not deliver {path}") from None
+        total += len(raw)
+        if total > MAX_DELIVERY_BYTES or sha256(raw) != digest:
+            raise BuildFileError(f"the delivered {path} differs from the validated draft")
+        target = ws / path  # the contract already confined it to plain names under out/build/ or out/preview/
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+    verify_build_files(ws, draft)
 
 
 def submit_request(cfg: RelayConfig, task: dict, manifest_hash: str, job_id: str) -> dict:
@@ -272,7 +358,7 @@ async def receive(svc, job_id: str, task: dict, snapshot, ws: Path, cancel: asyn
                 svc.store.finish_job(job_id, "failed", error=("dispatcher: " + str(r.get("error") or r.get("state")))[:500],
                                      usage=r.get("usage", "unknown"))
                 return
-            if r.get("model") not in (None, pol.model):
+            if r.get("model") not in (None, pol.model_for(task["role_id"])):
                 raise ValueError("worker reported an unexpected model")
             allowed = [c["id"] for c in pol.contexts(task["role_id"])]
             try:
@@ -284,6 +370,15 @@ async def receive(svc, job_id: str, task: dict, snapshot, ws: Path, cancel: asyn
             digest = hashlib.sha256(draft).hexdigest()
             if digest != r.get("draft_sha256"):
                 raise ValueError("draft hash differs from the dispatcher's validated draft")
+            if task["role_id"] in BUILD_ROLE_CONTRACTS:
+                try:
+                    import_build_files(cfg, pol, task, ws, out)
+                except BuildFileError as e:
+                    svc.store.finish_job(job_id, "output_invalid", error=str(e)[:500])
+                    return
+                except (OSError, ValueError) as e:
+                    svc.store.finish_job(job_id, "output_invalid", error=f"build files could not be delivered ({type(e).__name__})")
+                    return
             (ws / "out" / "strategy.json").write_bytes(draft)
             svc.store.finish_job(job_id, "succeeded", exit_code=0, usage=r.get("usage", "unknown"),
                                  result={"summary": _summary(out, cfg.limits.max_summary_chars), "model": r.get("model"),
@@ -319,7 +414,10 @@ def real_content_problems(cfg: RelayConfig, task: dict, loaded: list, pkg: dict)
     if (pkg.get("synthetic") is not False or
             {k: pkg.get(k) for k in ("id", "version", "status")} != pol.raw["package"]):
         problems.append("the context package differs from the reviewed policy")
-    if cfg.codex_model != pol.model:
+    if route_worker(task["role_id"]) == "claude":
+        if cfg.claude_backend != "claude" or not cfg.claude_model or cfg.claude_model != pol.model_for(task["role_id"]):
+            problems.append("the configured Claude model differs from the policy")
+    elif cfg.codex_model != pol.model:
         problems.append("the configured Codex model differs from the policy")
     want = {c["id"]: c for c in pol.contexts(task["role_id"])}
     if list(task["context_ids"]) != list(want):

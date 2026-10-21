@@ -12,9 +12,11 @@ with native GHL elements by a separate human or browser step; this role never
 publishes and never calls or changes GHL.
 
 Return gusten_funnel_build_v1: status draft or blocked; build files with sha256
-and bytes; preview path and screenshots; GHL assembly map; QA for forms, every
-button and CTA (label, colour, destination, native, editable in GHL), desktop and
-mobile checks, and overall. Any non-native or non-editable button makes QA fail.
+and bytes; preview path and screenshots; GHL assembly map; local_preview_qa for
+forms, every button and CTA (label, colour, destination, planned GHL element),
+desktop and mobile checks, and overall. Any button or CTA not planned as a native
+GHL Button makes local_preview_qa fail. ghl_acceptance is always "unverified":
+native editability is checked only by a separate browser validation of the GHL page.
 Selected source IDs; missing inputs; exact required review notice. No em dashes.
 If critical information is missing, use blocked with empty arrays. No publishing,
 uploads, external URLs, customer messages or GHL writes.
