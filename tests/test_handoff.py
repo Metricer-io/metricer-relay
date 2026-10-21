@@ -312,7 +312,8 @@ async def test_mcp_can_prepare_but_cannot_arm_handoff(setup_handoff, monkeypatch
     monkeypatch.setattr("metricer_relay.server._caller", lambda: "oauth:tim")
     async with Client(build_server(setup_handoff)) as client:
         tools = {t.name for t in await client.list_tools()}
-        assert tools == {"submit_task", "inspect_context", "start_job", "get_status", "get_result", "get_full_draft", "cancel_job"}
+        assert tools == {"submit_task", "inspect_context", "start_job", "get_status", "get_result", "get_full_draft",
+                         "get_build_file", "cancel_job"}
         sub = (await client.call_tool("submit_task", {"relay_opt_in": True, "role_id": "russell", "worker": "claude",
                "objective": h.OBJECTIVE, "context_ids": h.CONTEXT_IDS, "output_contract": "russell_strategy_v1",
                "idempotency_key": "mcp-handoff-001"})).data

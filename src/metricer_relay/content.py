@@ -12,13 +12,19 @@ Line = Annotated[str, StringConstraints(min_length=1, max_length=400, strip_whit
 ROLE_CONTRACTS = {"jp": "jp_copy_v1", "garyvee": "gary_design_brief_v1", "jame-preneur": "jame_story_v1"}
 # The one task each role's skill excerpts may serve. Staging accepts only task-specific skill
 # excerpts for that task (never a full skill library), and never a calendar skill for design briefs.
-ROLE_SKILL_TASKS = {"jp": "social-copy", "garyvee": "design-brief", "jame-preneur": "personal-story"}
+GUSTEN_CONTRACT = "gusten_funnel_build_v1"
+# Build roles run on the Claude worker only and return preview files next to their JSON draft.
+BUILD_ROLE_CONTRACTS = {"gusten": GUSTEN_CONTRACT}
+ROLE_SKILL_TASKS = {"jp": "social-copy", "garyvee": "design-brief", "jame-preneur": "personal-story", "gusten": "funnel-build"}
 EXCLUDED_SKILL_WORDS = {"garyvee": ("calendar",)}
-ROLE_NAMES = {"jp": "JP (copywriter)", "garyvee": "GaryVee (creative brief specialist)", "jame-preneur": "Jame Preneur (personal storywriter)"}
+ROLE_NAMES = {"jp": "JP (copywriter)", "garyvee": "GaryVee (creative brief specialist)", "jame-preneur": "Jame Preneur (personal storywriter)",
+              "gusten": "Gusten (funnel implementation and QA engineer)"}
 ROLE_PURPOSES = {
     "jp": "Draft numbered copy options, two distinct three-line captions and separate hashtag sets. Do not pick a winner or generate an image.",
     "garyvee": "Prepare a design brief from the selected copy and visual idea. Preserve that copy verbatim. Return no images or invented asset URLs; report missing original assets.",
     "jame-preneur": "Draft a truthful personal story and platform captions using only supplied incidents. Do not manufacture autobiography, emotions, dialogue or expertise.",
+    "gusten": "Build a local design preview of the selected funnel structure and copy under out/build/, capture desktop and mobile screenshots of the local file under out/preview/, "
+              "map every block to a native GHL element and report QA. Never publish; the final page is assembled with native GHL elements by a separate human step.",
 }
 
 
@@ -244,7 +250,168 @@ class JameStory(BaseDraft):
         return self
 
 
-MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory}
+Sha256 = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+BUILD_SUFFIXES = (".html", ".css", ".js", ".svg", ".json", ".txt", ".png", ".jpg", ".jpeg", ".webp")
+IMAGE_SUFFIXES = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".webp": "webp"}
+MAX_BUILD_FILE_BYTES = 5_000_000
+VIEWPORTS = {"desktop": (1440, 900), "mobile": (390, 844)}
+PREVIEW_INDEX = "out/build/index.html"
+GHL_ELEMENTS = ("Headline", "Sub-Headline", "Paragraph", "Bullet List", "Button", "Form", "Image", "Video",
+                "Divider", "Calendar", "Survey", "Countdown Timer", "FAQ")
+
+
+def _job_path(path: str, prefix: str, suffixes: tuple[str, ...]) -> str:
+    # Plain relative paths inside one job folder: no "..", ".", empty or hidden parts, no backslashes.
+    parts = path.split("/")
+    if (not path.startswith(prefix) or len(path) > 220 or "\\" in path or "\x00" in path
+            or any(p in ("", ".", "..") or p.startswith(".") for p in parts)
+            or not all((c.isascii() and c.isalnum()) or c in "._-" for p in parts for c in p) or not path.lower().endswith(suffixes)):
+        raise ValueError("build paths must be plain relative files under out/build/ or out/preview/")
+    return path
+
+
+class BuildFile(Strict):
+    path: str = Field(description="Relative path under out/build/ inside the job workspace.")
+    purpose: Line
+    sha256: Sha256
+    bytes: Annotated[int, Field(ge=1, le=MAX_BUILD_FILE_BYTES)]
+
+    @model_validator(mode="after")
+    def inside_build(self):
+        _job_path(self.path, "out/build/", BUILD_SUFFIXES)
+        return self
+
+
+class Screenshot(Strict):
+    viewport: Literal["desktop", "mobile"]
+    width: int = Field(description="1440 for desktop, 390 for mobile.")
+    height: int = Field(description="900 for desktop, 844 for mobile.")
+    path: str = Field(description="Relative path out/preview/<name>.png inside the job workspace.")
+    sha256: Sha256
+
+    @model_validator(mode="after")
+    def viewport_size(self):
+        _job_path(self.path, "out/preview/", (".png",))
+        if (self.width, self.height) != VIEWPORTS[self.viewport]:
+            raise ValueError("screenshot size must be 1440x900 for desktop and 390x844 for mobile")
+        return self
+
+
+class Preview(Strict):
+    local_preview_path: Literal[PREVIEW_INDEX, ""] = Field(description="out/build/index.html; empty only when blocked. Relay creates no public URL.")
+    screenshots: Annotated[list[Screenshot], Field(max_length=2)]
+    notes: Annotated[str, StringConstraints(max_length=2000)]
+
+
+class GhlBlock(Strict):
+    section: Line
+    ghl_native_element: Literal[GHL_ELEMENTS]
+    content_ref: Line
+
+
+class FormCheck(Strict):
+    id: Line
+    fields: Annotated[list[Line], Field(min_length=1, max_length=30)]
+    required_ok: bool
+    submit_target_described: bool
+
+
+class ButtonCheck(Strict):
+    label: Line
+    colour_hex: Annotated[str, StringConstraints(pattern=r"^#[0-9A-Fa-f]{6}$")]
+    destination: Line
+    editable_in_ghl: bool
+    native_button: bool
+
+
+class ViewportCheck(Strict):
+    result: Literal["pass", "fail", "not_run"]
+    issues: Annotated[list[Line], Field(max_length=20)]
+
+
+class ViewportChecks(Strict):
+    desktop: ViewportCheck
+    mobile: ViewportCheck
+
+
+class BuildQA(Strict):
+    forms: Annotated[list[FormCheck], Field(max_length=10)]
+    buttons: Annotated[list[ButtonCheck], Field(max_length=30)]
+    ctas: Annotated[list[ButtonCheck], Field(max_length=30)]
+    viewport_checks: ViewportChecks
+    overall: Literal["pass", "fail", "blocked"]
+
+
+class GustenBuild(BaseDraft):
+    build_files: Annotated[list[BuildFile], Field(max_length=40)]
+    preview: Preview
+    ghl_assembly: Annotated[list[GhlBlock], Field(max_length=60)]
+    qa: BuildQA
+
+    @model_validator(mode="after")
+    def build_state(self):
+        qa, vp = self.qa, (self.qa.viewport_checks.desktop, self.qa.viewport_checks.mobile)
+        if self.status == "blocked":
+            if (self.build_files or self.ghl_assembly or self.preview.screenshots or self.preview.local_preview_path
+                    or qa.forms or qa.buttons or qa.ctas):
+                raise ValueError("blocked build must contain no files, screenshots, assembly or QA items")
+            if qa.overall != "blocked" or any(v.result != "not_run" for v in vp):
+                raise ValueError("blocked build must report qa overall blocked and viewports not_run")
+            return self
+        paths = [f.path for f in self.build_files] + [s.path for s in self.preview.screenshots]
+        if len(set(paths)) != len(paths):
+            raise ValueError("build and screenshot paths must be distinct")
+        if self.preview.local_preview_path != PREVIEW_INDEX or PREVIEW_INDEX not in paths:
+            raise ValueError("draft build requires out/build/index.html as a listed build file and the local preview")
+        if sorted(s.viewport for s in self.preview.screenshots) != ["desktop", "mobile"]:
+            raise ValueError("draft build requires one desktop and one mobile screenshot")
+        if not self.ghl_assembly or not qa.ctas:
+            raise ValueError("draft build requires a GHL assembly map and at least one CTA in QA")
+        if qa.overall == "blocked" or any(v.result == "not_run" for v in vp):
+            raise ValueError("draft build must report pass or fail for QA and both viewports")
+        failed = (any(not (b.native_button and b.editable_in_ghl) for b in qa.buttons + qa.ctas)
+                  or any(not f.required_ok for f in qa.forms) or any(v.result == "fail" for v in vp))
+        if failed and qa.overall != "fail":
+            raise ValueError("qa overall must be fail when a button or CTA is not a native editable GHL button, a form fails or a viewport fails")
+        return self
+
+
+MODELS = {"jp_copy_v1": JPCopy, "gary_design_brief_v1": GaryDesign, "jame_story_v1": JameStory, GUSTEN_CONTRACT: GustenBuild}
+
+
+class BuildFileError(ValueError):
+    """A listed build file is missing, unsafe or differs from the validated build. Messages are safe to show."""
+
+
+def _png_size(raw: bytes) -> tuple[int, int] | None:
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n") or raw[12:16] != b"IHDR":
+        return None
+    return int.from_bytes(raw[16:20], "big"), int.from_bytes(raw[20:24], "big")
+
+
+def read_build_file(workspace, path: str) -> bytes:
+    """One job-workspace file: confined (no symlinks, no ".."), regular and bounded."""
+    from pathlib import Path
+    from .registry import ContextRejected, _read_confined
+    try:
+        return _read_confined(Path(workspace).resolve(), path, MAX_BUILD_FILE_BYTES, "build file")
+    except ContextRejected as e:
+        raise BuildFileError(f"build file {path}: {e.reason}") from None
+
+
+def verify_build_files(workspace, obj: GustenBuild) -> None:
+    """Every listed file exists in the job workspace with the listed hash; screenshots are PNGs of their viewport."""
+    import hashlib
+    for f in obj.build_files:
+        raw = read_build_file(workspace, f.path)
+        if len(raw) != f.bytes or hashlib.sha256(raw).hexdigest() != f.sha256:
+            raise BuildFileError(f"build file {f.path}: size or sha256 differs from the listed values")
+    for s in obj.preview.screenshots:
+        raw = read_build_file(workspace, s.path)
+        if hashlib.sha256(raw).hexdigest() != s.sha256:
+            raise BuildFileError(f"screenshot {s.path}: sha256 differs from the listed value")
+        if _png_size(raw) != (s.width, s.height):
+            raise BuildFileError(f"screenshot {s.path}: not a {s.width}x{s.height} PNG")
 
 
 def _models(cls):

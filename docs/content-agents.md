@@ -13,7 +13,7 @@ a separately reviewed deployment. No real model or image run is part of this wor
 
 These new roles accept only worker=codex. They currently run only with the fake Codex backend. Real runs for these three
 roles are hard-blocked at inspection/start until provider-only egress is built
-and validated; a backend config change cannot bypass the block. Claude remains Russell-only; its reviewed one-shot
+and validated; a backend config change cannot bypass the block. Claude serves Russell and the fake-only Gusten build role (docs/gusten-funnel-build.md); its reviewed one-shot
 handoff is unchanged. The public integration configuration still has fake workers
 only. This does not authorize an autonomous public real-Codex route.
 

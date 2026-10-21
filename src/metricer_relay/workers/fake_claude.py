@@ -48,6 +48,76 @@ def strategy(ids):
     }
 
 
+CONTENT_NOTICE = "DRAFT for Jame review. Not approved for publishing."
+GUSTEN_HTML = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synthetic funnel preview</title><link rel="stylesheet" href="styles.css"></head>
+<body><section id="hero"><h1>Synthetic headline</h1><p>Synthetic supporting paragraph.</p>
+<a class="button" href="#booking">Book a demo</a></section>
+<section id="booking"><form id="demo-form"><input name="name" required><input name="email" type="email" required>
+<button type="submit">Request demo</button></form></section></body></html>
+"""
+GUSTEN_CSS = "body{font-family:sans-serif;margin:0}.button,button{background:#1A73E8;color:#FFFFFF;padding:12px 20px}\n"
+
+
+def png(width, height):
+    """A blank PNG of the given size (stdlib only)."""
+    import struct
+    import zlib
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+    rows = b"".join(b"\x00" + b"\xff" * (width * 3) for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+def gusten_build(ids, out_dir, mode):
+    """Write a synthetic preview build plus two screenshots into the job's out/ folder and describe it."""
+    import hashlib
+
+    def put(rel, data):
+        p = os.path.join(os.path.dirname(out_dir), rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "wb") as fh:
+            fh.write(data)
+        return hashlib.sha256(data).hexdigest()
+    files = []
+    for rel, purpose, data in (("out/build/index.html", "Preview page markup", GUSTEN_HTML.encode()),
+                               ("out/build/styles.css", "Preview styles", GUSTEN_CSS.encode())):
+        files.append({"path": rel, "purpose": purpose, "sha256": put(rel, data), "bytes": len(data)})
+    shots = [{"viewport": v, "width": w, "height": h, "path": f"out/preview/{v}.png", "sha256": put(f"out/preview/{v}.png", png(w, h))}
+             for v, (w, h) in (("desktop", (1440, 900)), ("mobile", (390, 844)))]
+    cta = {"label": "Book a demo", "colour_hex": "#1A73E8", "destination": "#booking (booking section on this page)",
+           "editable_in_ghl": True, "native_button": True}
+    b = {"status": "draft", "objective": "Synthetic funnel build plumbing test", "approved_source_references": ids,
+         "missing_inputs": ["Real approved funnel brief"], "review_notice": CONTENT_NOTICE,
+         "build_files": files,
+         "preview": {"local_preview_path": "out/build/index.html", "screenshots": shots,
+                     "notes": "Synthetic preview rendered from the local file; no public URL."},
+         "ghl_assembly": [{"section": "hero", "ghl_native_element": "Headline", "content_ref": "hero h1"},
+                          {"section": "hero", "ghl_native_element": "Paragraph", "content_ref": "hero p"},
+                          {"section": "hero", "ghl_native_element": "Button", "content_ref": "hero .button"},
+                          {"section": "booking", "ghl_native_element": "Form", "content_ref": "#demo-form"}],
+         "qa": {"forms": [{"id": "demo-form", "fields": ["name", "email"], "required_ok": True, "submit_target_described": True}],
+                "buttons": [{**cta, "label": "Request demo", "destination": "GHL form submit (target set in GHL)"}],
+                "ctas": [cta],
+                "viewport_checks": {"desktop": {"result": "pass", "issues": []}, "mobile": {"result": "pass", "issues": []}},
+                "overall": "pass"}}
+    if mode == "gusten_non_native":  # an image link styled as a button, still marked pass
+        b["qa"]["ctas"][0]["native_button"] = False
+    elif mode == "gusten_bad_hash":
+        b["build_files"][1]["sha256"] = "0" * 64
+    elif mode == "gusten_escape":
+        b["build_files"][1]["path"] = "out/build/../manifest.json"
+    elif mode == "gusten_blocked":
+        b.update(status="blocked", build_files=[], ghl_assembly=[], missing_inputs=["Approved JP copy for the page"],
+                 preview={"local_preview_path": "", "screenshots": [], "notes": "Not built: copy missing."},
+                 qa={"forms": [], "buttons": [], "ctas": [], "overall": "blocked",
+                     "viewport_checks": {"desktop": {"result": "not_run", "issues": []}, "mobile": {"result": "not_run", "issues": []}}})
+    return b
+
+
 def assistant(blocks):
     emit({"type": "assistant", "session_id": SESSION, "message": {"role": "assistant", "content": blocks}})
 
@@ -101,7 +171,9 @@ def main():
         assistant([{"type": "thinking", "thinking": "y" * 3_000_000}])
 
     s = strategy(ids)
-    if mode == "contract_violation":
+    if "\nROLE_ID: gusten\n" in prompt:
+        s = gusten_build(ids, os.path.dirname(os.path.abspath(out)), mode)
+    elif mode == "contract_violation":
         s = strategy(ids + ["not-a-supplied-id"])
         del s["missing_inputs"]
     elif mode == "env_probe":

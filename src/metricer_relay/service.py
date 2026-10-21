@@ -21,7 +21,8 @@ from . import snapshot as snap_mod
 from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
-from .content import ROLE_CONTRACTS
+from .content import (BUILD_ROLE_CONTRACTS, GUSTEN_CONTRACT, IMAGE_SUFFIXES, ROLE_CONTRACTS, BuildFileError,
+                      read_build_file, verify_build_files)
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
@@ -69,11 +70,13 @@ class TaskService:
                     context_ids: list[str], output_contract: str, idempotency_key: str, caller: str) -> dict:
         if relay_opt_in is not True:
             raise RelayError("relay_opt_in must be true: Relay runs only for tasks explicitly opted in")
-        expected_contract = {"russell": CONTRACT_ID, **ROLE_CONTRACTS}.get(role_id)
+        expected_contract = {"russell": CONTRACT_ID, **ROLE_CONTRACTS, **BUILD_ROLE_CONTRACTS}.get(role_id)
         if expected_contract is None:
             raise RelayError("unsupported role_id")
-        if role_id != "russell" and worker != "codex":
-            raise RelayError("content roles currently require worker='codex'; Claude handoff stays Russell-only")
+        if role_id in BUILD_ROLE_CONTRACTS and worker != "claude":
+            raise RelayError("gusten requires worker='claude'")
+        if role_id in ROLE_CONTRACTS and worker != "codex":
+            raise RelayError("content roles currently require worker='codex'; Claude stays limited to Russell and Gusten")
         if worker not in ("codex", "claude"):
             raise RelayError("worker must be 'codex' or 'claude'")
         if worker == "claude" and self.cfg.claude_backend == "off" and self.cfg.claude_handoff_dir is None:
@@ -288,7 +291,9 @@ class TaskService:
                        if "rejected" not in c and c["type"] != "draft" and c["approval"] != "unreviewed"]
             try:
                 out = validate_output(raw, allowed, lim.max_output_bytes, task["output_contract"])
-            except ContractViolation as e:
+                if task["output_contract"] == GUSTEN_CONTRACT:
+                    verify_build_files(ws, out)
+            except (ContractViolation, BuildFileError) as e:
                 self.store.finish_job(job_id, "output_invalid", error=str(e), result={"artifacts": arts, "notes": notes}, **base)
                 return
             strategy_path = ws / "out" / "strategy.json"
@@ -350,6 +355,12 @@ class TaskService:
         No path is accepted: only the job's out/strategy.json, and only while it matches the hash
         recorded when Relay validated it."""
         j = self._job(job_id, caller)
+        text, want = self._pinned_draft(j, offset)
+        return {"job_id": j["id"], "task_id": j["task_id"], "sha256": want, **_page(text, offset, "draft"),
+                "review_status": "draft, pending review; not approved for publishing"}
+
+    def _pinned_draft(self, j: dict, offset: int) -> tuple[str, str]:
+        """The validated draft text of a succeeded job, only while it matches the recorded hash."""
         if j["state"] != "succeeded":
             raise RelayError(f"job is {j['state']}; only a succeeded job has a validated draft")
         want = (j["result"] or {}).get("full_draft_sha256")
@@ -366,14 +377,40 @@ class TaskService:
             raw = f.read(limit + 1)
         if len(raw) > limit or hashlib.sha256(raw).hexdigest() != want:
             raise RelayError("the stored draft no longer matches the validated draft; not returned")
-        text = raw.decode("utf-8")
-        if offset > len(text) or (offset == len(text) and text):
-            raise RelayError(f"offset is past the end of the draft ({len(text)} characters)")
-        chunk = text[offset:offset + FULL_DRAFT_PAGE_CHARS]
-        end = offset + len(chunk)
-        return {"job_id": j["id"], "task_id": j["task_id"], "sha256": want, "total_chars": len(text),
-                "offset": offset, "next_offset": end if end < len(text) else None, "complete": end >= len(text),
-                "content": chunk, "review_status": "draft, pending review; not approved for publishing"}
+        return raw.decode("utf-8"), want
+
+    def get_build_file(self, job_id: str, caller: str, path: str, offset: int = 0) -> tuple[dict, bytes | None]:
+        """One preview file of the caller's own succeeded Gusten job: only a path listed in the validated
+        (hash-pinned) draft, only while its bytes still match. Text comes back in pages; images whole."""
+        j = self._job(job_id, caller)
+        task = self.store.get_task(j["task_id"])
+        if task["output_contract"] != GUSTEN_CONTRACT:
+            raise RelayError("this job has no build files")
+        text, draft_sha = self._pinned_draft(j, offset)
+        d = json.loads(text)
+        listed = {f["path"]: f["sha256"] for f in d["build_files"]}
+        listed.update({s["path"]: s["sha256"] for s in d["preview"]["screenshots"]})
+        if not isinstance(path, str) or path not in listed:
+            raise RelayError("path is not a validated build file or screenshot of this job")
+        try:
+            raw = read_build_file(self.workspace(j["task_id"]), path)
+        except BuildFileError:
+            raise RelayError("the build file is no longer available") from None
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != listed[path]:
+            raise RelayError("the stored build file no longer matches the validated build; not returned")
+        meta = {"job_id": j["id"], "task_id": j["task_id"], "path": path, "sha256": digest, "bytes": len(raw),
+                "draft_sha256": draft_sha, "review_status": "design preview only; not published, final page is built with native GHL elements"}
+        fmt = IMAGE_SUFFIXES.get(Path(path).suffix.lower())
+        if fmt:
+            if offset:
+                raise RelayError("offset applies to text files only")
+            return {**meta, "kind": "image", "mime_type": f"image/{fmt}"}, raw
+        try:
+            body = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise RelayError("the build file is not UTF-8 text") from None
+        return {**meta, "kind": "text", **_page(body, offset, "file")}, None
 
     async def cancel_job(self, job_id: str, caller: str) -> dict:
         j = self._job(job_id, caller)
@@ -408,6 +445,15 @@ class TaskService:
             fcntl.flock(self._lock_fd, fcntl.LOCK_UN)
             os.close(self._lock_fd)
             self._lock_fd = None
+
+
+def _page(text: str, offset: int, what: str) -> dict:
+    if offset > len(text) or (offset == len(text) and text):
+        raise RelayError(f"offset is past the end of the {what} ({len(text)} characters)")
+    chunk = text[offset:offset + FULL_DRAFT_PAGE_CHARS]
+    end = offset + len(chunk)
+    return {"total_chars": len(text), "offset": offset, "next_offset": end if end < len(text) else None,
+            "complete": end >= len(text), "content": chunk}
 
 
 def _read_bounded(p: Path, n: int) -> bytes:
