@@ -10,7 +10,7 @@ import pytest
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
-from metricer_relay.content import (GUSTEN_CONTRACT, VIEWPORTS, BuildFileError, attach_screenshots, check_out_tree,
+from metricer_relay.content import (GUSTEN_CONTRACT, BuildFileError, check_out_tree, seal_build,
                                     verify_build_files)
 from metricer_relay.output import ContractViolation, validate_output
 from metricer_relay.server import build_server
@@ -50,15 +50,11 @@ def worker_built(tmp_path, mode="success"):
 
 
 def built(tmp_path, mode="success"):
-    """A stored draft: the worker's answer plus the screenshots Relay's preview step renders."""
+    """A stored draft: the worker's answer plus the file hashes and screenshots Relay adds itself."""
     ws, obj = worker_built(tmp_path, mode)
-    shots = []
     if obj["status"] == "draft":
         assert build_preview(str(ws), mode) == 0
-        shots = [{"viewport": v, "width": w, "height": h, "path": f"out/preview/{v}.png",
-                  "sha256": hashlib.sha256((ws / f"out/preview/{v}.png").read_bytes()).hexdigest()}
-                 for v, (w, h) in VIEWPORTS.items()]
-    return ws, {**obj, "preview": {**obj["preview"], "screenshots": shots}}
+    return ws, json.loads(seal_build(ws, check_worker(obj)).model_dump_json())
 
 
 def check(obj):
@@ -146,6 +142,8 @@ def test_worker_contract_has_no_screenshots(tmp_path):
     ws, obj = worker_built(tmp_path)
     worker_schema = schema_for(GUSTEN_CONTRACT)  # the schema the worker is given: no screenshot field anywhere
     assert set(worker_schema["$defs"]["WorkerPreview"]["properties"]) == {"local_preview_path", "notes"}
+    assert set(worker_schema["$defs"]["WorkerBuildFile"]["properties"]) == {"path", "purpose"}  # no hash or size
+    assert "BuildFile" not in worker_schema["$defs"]
     assert "Screenshot" not in worker_schema["$defs"] and "Preview" not in worker_schema["$defs"]
     assert check_worker(obj).preview.local_preview_path == "out/build/index.html"
     _, full = built(tmp_path)
@@ -155,13 +153,51 @@ def test_worker_contract_has_no_screenshots(tmp_path):
         check(obj)
 
 
+@pytest.mark.parametrize("extra", [{"sha256": "a" * 64}, {"bytes": 10}, {"sha256": "a" * 64, "bytes": 10},
+                                   {"size": 10}, {"hash": "a" * 64}])
+def test_worker_cannot_supply_file_hashes_or_sizes(tmp_path, extra):
+    _, obj = worker_built(tmp_path)
+    obj["build_files"][0].update(extra)
+    with pytest.raises(ContractViolation, match="extra_forbidden"):
+        check_worker(obj)
+
+
+def test_relay_hashes_the_build_files_itself(tmp_path):
+    ws, obj = worker_built(tmp_path)
+    assert all(set(f) == {"path", "purpose"} for f in obj["build_files"])
+    assert build_preview(str(ws), "success") == 0
+    out = seal_build(ws, check_worker(obj))
+    for f in out.build_files:
+        raw = (ws / f.path).read_bytes()
+        assert (f.sha256, f.bytes) == (hashlib.sha256(raw).hexdigest(), len(raw))
+    css = ws / "out/build/styles.css"
+    css.unlink()
+    with pytest.raises(BuildFileError, match="not found"):  # a listed file that does not exist
+        seal_build(ws, check_worker(obj))
+    (tmp_path / "outside.css").write_text("x")
+    css.symlink_to(tmp_path / "outside.css")
+    with pytest.raises(BuildFileError, match="symlink"):  # never hashed through a symlink
+        seal_build(ws, check_worker(obj))
+    css.unlink()
+    (ws / "out/build/sub").mkdir()
+    (ws / "out/build/sub/x.css").write_text("x")
+    (ws / "out/build/sub2").symlink_to(ws / "out/build/sub")
+    bad = copy.deepcopy(obj)
+    bad["build_files"][1]["path"] = "out/build/sub2/x.css"
+    with pytest.raises(BuildFileError, match="symlink"):  # nor through a symlinked folder
+        seal_build(ws, check_worker(bad))
+    css.write_text("")
+    with pytest.raises(BuildFileError, match="invalid"):  # an empty file cannot be a build file
+        seal_build(ws, check_worker(obj))
+
+
 def test_relay_attaches_only_its_own_valid_screenshots(tmp_path):
     ws, obj = worker_built(tmp_path)
     worker = check_worker(obj)
     with pytest.raises(BuildFileError, match="not found"):  # no preview run yet
-        attach_screenshots(ws, worker)
+        seal_build(ws, worker)
     assert build_preview(str(ws), "success") == 0
-    out = attach_screenshots(ws, worker)
+    out = seal_build(ws, worker)
     verify_build_files(ws, out)
     assert [(s.viewport, s.width, s.height) for s in out.preview.screenshots] == [("desktop", 1440, 900), ("mobile", 390, 844)]
     assert check(json.loads(out.model_dump_json())).preview.screenshots == out.preview.screenshots
@@ -170,12 +206,12 @@ def test_relay_attaches_only_its_own_valid_screenshots(tmp_path):
                         (png(390, 844)[:-12], "not a 390x844 PNG")):  # truncated: no IEND
         mobile.write_bytes(bad)
         with pytest.raises(BuildFileError, match=needle):
-            attach_screenshots(ws, worker)
+            seal_build(ws, worker)
     mobile.unlink()
     (tmp_path / "elsewhere.png").write_bytes(png(390, 844))
     mobile.symlink_to(tmp_path / "elsewhere.png")
     with pytest.raises(BuildFileError, match="symlink"):
-        attach_screenshots(ws, worker)
+        seal_build(ws, worker)
 
 
 def test_out_tree_before_and_after_the_preview(tmp_path):
@@ -267,6 +303,9 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
 
     idx = {f["path"]: f["file_index"] for f in res["build_file_index"]}
     assert idx == {"out/build/index.html": 0, "out/build/styles.css": 1, "out/preview/desktop.png": 2, "out/preview/mobile.png": 3}
+    for f in json.loads(draft["content"])["build_files"]:  # recorded by Relay, not the worker
+        raw = (ws / f["path"]).read_bytes()
+        assert (f["sha256"], f["bytes"]) == (hashlib.sha256(raw).hexdigest(), len(raw))
     meta, raw = svc.get_build_file(jid, "test", idx["out/build/index.html"])
     stored = (ws / "out/build/index.html").read_bytes()
     assert raw is None and meta["kind"] == "text" and meta["content"].encode() == stored
@@ -300,7 +339,7 @@ async def test_round_trip_returns_hash_verified_build_files(make_svc, gusten_roo
 
 @pytest.mark.parametrize("mode,needle", [("gusten_non_native", "overall must be fail"),
                                          ("gusten_self_verified", "ghl_acceptance"),
-                                         ("gusten_bad_hash", "sha256 differs"),
+                                         ("gusten_bad_hash", "build_files.1.sha256: extra_forbidden"),
                                          ("gusten_escape", "plain relative files"),
                                          ("gusten_preview_planted", "only Relay renders the screenshots"),
                                          ("gusten_preview_fail", "build preview failed: the browser could not render"),
@@ -536,9 +575,17 @@ def test_claude_image_pins_the_headless_browser_and_preview_command():
     assert "COPY --from=fetch-browser /opt/chrome-headless-shell /opt/chrome-headless-shell" in claude
     assert "COPY --chmod=0755 deploy/vps/relay-build-preview /usr/local/bin/relay-build-preview" in claude
     preview = (ROOT / "deploy/vps/relay-build-preview").read_text()
-    for needle in ('--window-size="$2,$3"', "shot desktop 1440 900", "shot mobile 390 844", "MAP * ~NOTFOUND",
-                   "--proxy-server=http://127.0.0.1:9", "scriptEnabled=false", 'busybox httpd -f -p "127.0.0.1:$PORT"'):
+    for needle in ('--window-size="$2,$3"', "shot desktop 1440 900", "shot mobile 390 844",
+                   "--proxy-server=http://127.0.0.1:9", "--blink-settings=scriptEnabled=false",
+                   'busybox httpd -f -p "127.0.0.1:$PORT"', "--force-device-scale-factor=1", "--disable-dev-shm-usage",
+                   '--user-data-dir="$run/profile"', "--run-all-compositor-stages-before-draw", "env -i PATH=/usr/bin:/bin"):
         assert needle in preview, needle
+    # Every host fails to resolve except the loopback preview server (without EXCLUDE the page itself
+    # is mapped to NOTFOUND and never loads); the browser starts only once httpd answers.
+    assert "--host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'" in preview
+    assert preview.count("--host-resolver-rules") == 1 and "sleep 1\n" not in preview
+    assert preview.index('busybox wget -q -T 2 -O /dev/null "$URL"') < preview.index("shot desktop 1440 900")
+    assert "claude-home" not in preview.split("set -eu", 1)[1] and "CLAUDE_CONFIG_DIR" not in preview
     assert "file://" not in preview.split("set -eu", 1)[1]  # the page is never opened from the filesystem
     helper = (ROOT / "deploy/vps/relay-worker-run").read_text()
     assert "--workdir /work --env CLAUDE_CONFIG_DIR=/claude-home" in helper

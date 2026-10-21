@@ -9,6 +9,13 @@
 # The page is never opened as file://: a copy of out/build/ (regular files only) is served by
 # busybox httpd on 127.0.0.1, so the page cannot load other local files such as /claude-home.
 # Scripts are off, every non-loopback request goes to a dead proxy and no host name resolves.
+#
+# The resolver rule must EXCLUDE 127.0.0.1: Chromium applies --host-resolver-rules to every host,
+# IP literals included, so a bare `MAP * ~NOTFOUND` also maps the preview server itself to NOTFOUND
+# and the page never loads (no screenshot, or a screenshot of the error page). The browser starts
+# only once httpd answers, with an empty environment, its own profile/home/tmp under the scratch
+# folder, /tmp instead of the small /dev/shm, device scale factor 1 (PNG size = viewport) and all
+# compositor stages run before the capture.
 set -eu
 umask 077
 export PATH=/usr/bin:/bin
@@ -27,24 +34,38 @@ fail() { echo "relay-build-preview: $*" >&2; exit 2; }
 [ ! -L "$PREVIEW" ] || fail "out/preview/ is a symlink"
 mkdir -p "$PREVIEW"
 
+HTTPD=
 SCRATCH=$(mktemp -d)
-trap 'kill "$HTTPD" 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
+trap '[ -z "$HTTPD" ] || kill "$HTTPD" 2>/dev/null || true; rm -rf "$SCRATCH"' EXIT
 cp -R "$BUILD" "$SCRATCH/site"
 busybox httpd -f -p "127.0.0.1:$PORT" -h "$SCRATCH/site" &
 HTTPD=$!
-sleep 1
+URL="http://127.0.0.1:$PORT/index.html"
+tries=0  # wait until the server answers (and fail if it died) instead of a fixed sleep
+until busybox wget -q -T 2 -O /dev/null "$URL" 2>/dev/null; do
+  kill -0 "$HTTPD" 2>/dev/null || fail "the preview server did not start"
+  tries=$((tries + 1))
+  [ "$tries" -lt 50 ] || fail "the preview server did not answer"
+  sleep 0.2
+done
 
 shot() {  # <name> <width> <height>
   rm -f "$PREVIEW/$1.png"
-  timeout 60 "$BROWSER" --headless --no-sandbox --disable-gpu --hide-scrollbars --no-first-run \
-    --disable-extensions --disable-sync --disable-background-networking --disable-component-update \
-    --disable-default-apps --mute-audio --blink-settings=scriptEnabled=false \
+  run="$SCRATCH/run-$1"
+  mkdir -p "$run/home" "$run/tmp" "$run/profile"
+  env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME="$run/home" TMPDIR="$run/tmp" \
+    XDG_CONFIG_HOME="$run/home/.config" XDG_CACHE_HOME="$run/home/.cache" \
+    timeout 60 "$BROWSER" --headless --no-sandbox --disable-gpu --disable-dev-shm-usage --hide-scrollbars \
+    --no-first-run --no-default-browser-check --disable-extensions --disable-sync --disable-background-networking \
+    --disable-component-update --disable-default-apps --disable-breakpad --disable-crash-reporter --mute-audio \
+    --blink-settings=scriptEnabled=false \
     --proxy-server=http://127.0.0.1:9 \
-    --host-resolver-rules='MAP * ~NOTFOUND' \
-    --user-data-dir="$SCRATCH/profile-$1" --window-size="$2,$3" \
-    --screenshot="$PREVIEW/$1.png" "http://127.0.0.1:$PORT/index.html" >/dev/null 2>&1 \
+    --host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1' \
+    --user-data-dir="$run/profile" --window-size="$2,$3" --force-device-scale-factor=1 \
+    --run-all-compositor-stages-before-draw --virtual-time-budget=5000 \
+    --screenshot="$PREVIEW/$1.png" "$URL" >"$run/browser.log" 2>&1 \
     || fail "the browser could not render the $1 screenshot"
-  [ -f "$PREVIEW/$1.png" ] || fail "no $1 screenshot was written"
+  [ -s "$PREVIEW/$1.png" ] && [ ! -L "$PREVIEW/$1.png" ] || fail "no $1 screenshot was written"
 }
 shot desktop 1440 900
 shot mobile 390 844

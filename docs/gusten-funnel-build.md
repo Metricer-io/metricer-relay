@@ -27,10 +27,13 @@ GHL page can mark it accepted.
 ## Contract `gusten_funnel_build_v1`
 
 The worker is given (and its answer is validated against) the worker form of the contract, which has
-no screenshot field. The stored draft (`get_full_draft`, `strategy.json`, the dispatcher packet) is the
-worker's answer plus the screenshots Relay rendered and hashed itself.
+no screenshot field and no file hashes. The stored draft (`get_full_draft`, `strategy.json`, the
+dispatcher packet) is the worker's answer plus each build file's sha256 and bytes and the screenshots,
+all measured or rendered by Relay itself after the worker has exited.
 
-- `build_files`: path under `out/build/`, purpose, sha256, bytes. Preview only.
+- `build_files`: the worker lists path under `out/build/` and purpose only; a `sha256`, `bytes` or any
+  other extra field is refused. Relay reads each listed file (no symlinks anywhere on the path,
+  regular files under `out/build/` only), and the stored draft adds its sha256 and bytes. Preview only.
 - `preview`: `local_preview_path` (`out/build/index.html`) and `notes` from the worker; in the stored
   draft also `screenshots` (desktop 1440x900 and mobile 390x844, `out/preview/desktop.png` and
   `out/preview/mobile.png`), added by Relay. A worker answer that includes `screenshots` is refused.
@@ -48,7 +51,8 @@ Relay refuses (`output_invalid`) a build when:
 - a form or viewport fails but `local_preview_qa.overall` is not `fail`;
 - `ghl_acceptance` is anything but `unverified`, or the worker adds fields such as `editable_in_ghl`;
 - any path leaves `out/build/` or `out/preview/`, or uses `..`, hidden parts or unusual characters;
-- a listed file is missing, is a symlink, or differs from its listed size or sha256;
+- the worker supplies a hash or size for a file, or a listed file is missing, empty or a symlink (or
+  later differs from the size and sha256 Relay recorded);
 - the worker wrote anything in `out/` outside `out/build/` (besides Relay's own files), including
   `out/preview/` itself, or left a symlink or special file there;
 - the worker used any tool call other than Read/Edit/Write inside `out/build/` (any Bash call, or a CLI
@@ -76,8 +80,9 @@ answer has passed the worker contract, Relay (`service.py`, `_build_preview`) fo
      sandbox profile. A real Claude build cannot render on the Mac (no browser) and is refused;
 3. limits it to 180 s; a failure, timeout or launch error makes the job `output_invalid` (only
    `relay-build-preview:` messages are shown, otherwise the exit code), a cancel makes it `cancelled`;
-4. reads `out/preview/desktop.png` and `mobile.png` without following symlinks, checks each is a
-   complete PNG of exactly its viewport size, hashes it and adds it to the draft;
+4. reads every listed `out/build/` file without following symlinks and records its sha256 and bytes,
+   then reads `out/preview/desktop.png` and `mobile.png` the same way, checks each is a complete PNG
+   of exactly its viewport size, hashes it and adds it to the draft;
 5. re-checks the `out/` tree (`out/preview/` may hold only those two files) and every listed file's
    size and sha256, then validates the full draft. Only then is the job `succeeded`.
 
@@ -144,8 +149,12 @@ Real Gusten runs stay blocked at inspection (`snapshot.py`) on both sides, whate
   21 Oct 2026 from a download whose MD5 matched the bucket's `x-goog-hash`). A malformed pin or checksum
   mismatch fails the build. The `claude` image installs `deploy/vps/relay-build-preview` (run only by
   the helper's `preview`, never by the worker), which copies `out/build/` (regular files only), serves
-  the copy on 127.0.0.1 with busybox httpd (never `file://`), turns scripts off, sends any other
-  request to a dead proxy, and writes `out/preview/desktop.png` (1440x900) and
+  the copy on 127.0.0.1 with busybox httpd (never `file://`), waits until the server answers, turns
+  scripts off, sends any other request to a dead proxy and makes every host but 127.0.0.1 unresolvable
+  (`MAP * ~NOTFOUND, EXCLUDE 127.0.0.1`: without the EXCLUDE Chromium maps the preview server's own
+  address to NOTFOUND and the page never loads). Each capture runs with an empty environment, its own
+  profile, home and tmp under the scratch folder, `--disable-dev-shm-usage`, device scale factor 1 and
+  `--run-all-compositor-stages-before-draw`, and writes `out/preview/desktop.png` (1440x900) and
   `out/preview/mobile.png` (390x844), then prints each file's sha256 and bytes (for operators; Relay
   re-reads and re-hashes every file itself). `claude-fake` is built from `claude`, so it has the same
   browser and script.

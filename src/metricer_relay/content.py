@@ -270,16 +270,22 @@ def _job_path(path: str, prefix: str, suffixes: tuple[str, ...]) -> str:
     return path
 
 
-class BuildFile(Strict):
+class WorkerBuildFile(Strict):
+    """What the worker lists per file: path and purpose only. Hash or size fields are rejected (extra
+    fields are forbidden); Relay measures every file itself after the worker has exited."""
     path: str = Field(description="Relative path under out/build/ inside the job workspace.")
     purpose: Line
-    sha256: Sha256
-    bytes: Annotated[int, Field(ge=1, le=MAX_BUILD_FILE_BYTES)]
 
     @model_validator(mode="after")
     def inside_build(self):
         _job_path(self.path, "out/build/", BUILD_SUFFIXES)
         return self
+
+
+class BuildFile(WorkerBuildFile):
+    """The stored entry: the worker's path and purpose plus the sha256 and bytes Relay measured."""
+    sha256: Sha256
+    bytes: Annotated[int, Field(ge=1, le=MAX_BUILD_FILE_BYTES)]
 
 
 class Screenshot(Strict):
@@ -352,8 +358,9 @@ GHL_UNVERIFIED = "unverified"
 
 class GustenWorkerBuild(BaseDraft):
     """The worker's answer (the schema it is given). The stored draft is GustenBuild: this plus the
-    screenshots Relay renders with relay-build-preview after the worker has exited."""
-    build_files: Annotated[list[BuildFile], Field(max_length=40)]
+    sha256 and bytes of every build file and the screenshots from relay-build-preview, all measured by Relay
+    after the worker has exited."""
+    build_files: Annotated[list[WorkerBuildFile], Field(max_length=40)]
     preview: WorkerPreview
     ghl_assembly: Annotated[list[GhlBlock], Field(max_length=60)]
     local_preview_qa: LocalPreviewQA = Field(description="QA of the local preview only (worker-reported).")
@@ -388,7 +395,8 @@ class GustenWorkerBuild(BaseDraft):
 
 
 class GustenBuild(GustenWorkerBuild):
-    """The stored, validated draft: the worker's answer plus Relay's own screenshots."""
+    """The stored, validated draft: the worker's answer plus Relay's own file hashes and screenshots."""
+    build_files: Annotated[list[BuildFile], Field(max_length=40)]
     preview: Preview
 
     @model_validator(mode="after")
@@ -508,10 +516,18 @@ def verify_build_files(workspace, obj: GustenBuild) -> None:
             raise BuildFileError(f"screenshot {s.path}: not a {s.width}x{s.height} PNG")
 
 
-def attach_screenshots(workspace, worker: GustenWorkerBuild) -> GustenBuild:
-    """The stored draft: the worker's answer plus the screenshots Relay rendered into out/preview/, each read
-    without following symlinks and checked as a complete PNG of exactly its viewport size. Blocked builds get none."""
+def seal_build(workspace, worker: GustenWorkerBuild) -> GustenBuild:
+    """The stored draft: the worker's answer plus what Relay measures itself after the worker and the preview
+    step have exited. Every listed out/build/ file (the contract confines paths there) is read without
+    following symlinks and its sha256 and bytes recorded; then the screenshots Relay rendered into
+    out/preview/, each checked as a complete PNG of exactly its viewport size. Blocked builds get none."""
     import hashlib
+    data = worker.model_dump()
+    for f in data["build_files"]:
+        if not f["path"].startswith("out/build/"):  # already enforced by WorkerBuildFile; never hash anything else
+            raise BuildFileError("build paths must be plain relative files under out/build/")
+        raw = read_build_file(workspace, f["path"])
+        f.update(sha256=hashlib.sha256(raw).hexdigest(), bytes=len(raw))
     shots = []
     if worker.status == "draft":
         for viewport, (width, height) in VIEWPORTS.items():
@@ -521,12 +537,11 @@ def attach_screenshots(workspace, worker: GustenWorkerBuild) -> GustenBuild:
                 raise BuildFileError(f"screenshot {path}: not a {width}x{height} PNG")
             shots.append({"viewport": viewport, "width": width, "height": height, "path": path,
                           "sha256": hashlib.sha256(raw).hexdigest()})
-    data = worker.model_dump()
     data["preview"]["screenshots"] = shots
     try:
         return GustenBuild.model_validate(data)
     except ValidationError as e:
-        raise BuildFileError(f"build with screenshots is invalid: {_safe_errors(e)}"[:400]) from None
+        raise BuildFileError(f"build with Relay's hashes and screenshots is invalid: {_safe_errors(e)}"[:400]) from None
 
 
 def _models(cls):
@@ -551,7 +566,7 @@ def _safe_errors(e: ValidationError) -> str:
 
 
 def schema(contract: str) -> dict:
-    """The schema the worker is given (for Gusten: without the screenshots Relay adds)."""
+    """The schema the worker is given (for Gusten: without the file hashes and screenshots Relay adds)."""
     return WORKER_MODELS.get(contract, MODELS[contract]).model_json_schema()
 
 

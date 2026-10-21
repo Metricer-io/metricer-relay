@@ -22,7 +22,7 @@ from . import dispatch, handoff
 from .config import RelayConfig
 from .output import CONTRACT_ID, ContractViolation, validate_output
 from .content import (BUILD_ROLE_CONTRACTS, GUSTEN_CONTRACT, IMAGE_SUFFIXES, ROLE_CONTRACTS, BuildFileError,
-                      attach_screenshots, check_out_tree, read_build_file, verify_build_files)
+                      check_out_tree, read_build_file, seal_build, verify_build_files)
 from .registry import ContextRejected, RegistryError, load_registry
 from .store import ACTIVE_STATES, SlotBusy, Store, StoreError, group_alive
 from .workers import container as container_mod
@@ -303,7 +303,7 @@ class TaskService:
                                                   result={"artifacts": arts, "notes": notes}, **base)
                             return
                         notes.append("screenshots rendered by Relay (relay-build-preview) after the worker exited")
-                    out = attach_screenshots(ws, out)
+                    out = seal_build(ws, out)  # Relay hashes every build file and screenshot itself
                     check_out_tree(ws)
                     verify_build_files(ws, out)
             except (ContractViolation, BuildFileError) as e:

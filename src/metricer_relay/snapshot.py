@@ -100,7 +100,8 @@ def build_content_prompt(task: dict, contexts: list[LoadedContext], synthetic: b
          "visual.items holds exact selected labels and captions plus text-free art_direction. Label/caption words must be from the selected copy; "
          "report missing inputs rather than inventing them. Use p3-header only for explicitly selected text-and-waves slides. "
          "Use p3-labelled-steps only for the existing three-step diagram. Other layouts have visual=null.\n") if role=="garyvee" else "",
-        ("For Gusten builds: list every file under out/build/ with its sha256 and bytes (no screenshots; Relay adds them), "
+        ("For Gusten builds: list every file under out/build/ with its path and purpose only (no sha256, bytes or screenshots: "
+         "Relay measures and renders them itself), "
          "and map every block to a native GHL element. local_preview_qa lists every button and CTA with label, colour, destination "
          "and planned_ghl_element; any button or CTA not planned as a native GHL Button makes local_preview_qa.overall fail. "
          "ghl_acceptance is always \"unverified\": you cannot check GHL editability, a separate browser validation does.\n") if role == "gusten" else "",

@@ -76,19 +76,18 @@ def png(width, height):
 
 def gusten_build(ids, out_dir, mode):
     """Write a synthetic preview build into the job's out/build/ folder and describe it. No screenshots:
-    Relay renders those after the worker exits (see build_preview)."""
-    import hashlib
-
+    Relay renders those after the worker exits (see build_preview). No hashes or sizes either: Relay
+    measures every listed file itself."""
     def put(rel, data):
         p = os.path.join(os.path.dirname(out_dir), rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
         with open(p, "wb") as fh:
             fh.write(data)
-        return hashlib.sha256(data).hexdigest()
     files = []
     for rel, purpose, data in (("out/build/index.html", "Preview page markup", GUSTEN_HTML.encode()),
                                ("out/build/styles.css", "Preview styles", GUSTEN_CSS.encode())):
-        files.append({"path": rel, "purpose": purpose, "sha256": put(rel, data), "bytes": len(data)})
+        put(rel, data)
+        files.append({"path": rel, "purpose": purpose})
     if mode == "gusten_preview_planted":  # the worker plants its own "screenshot" before Relay renders
         put("out/preview/desktop.png", png(1440, 900))
     cta = {"label": "Book a demo", "colour_hex": "#1A73E8", "destination": "#booking (booking section on this page)",
@@ -112,8 +111,8 @@ def gusten_build(ids, out_dir, mode):
         b["local_preview_qa"]["ctas"][0]["planned_ghl_element"] = "Image"
     elif mode == "gusten_self_verified":  # the worker tries to vouch for GHL editability itself
         b["ghl_acceptance"] = "verified"
-    elif mode == "gusten_bad_hash":
-        b["build_files"][1]["sha256"] = "0" * 64
+    elif mode == "gusten_bad_hash":  # the worker supplies its own hash and size, which only Relay may record
+        b["build_files"][1].update(sha256="0" * 64, bytes=1)
     elif mode == "gusten_escape":
         b["build_files"][1]["path"] = "out/build/../manifest.json"
     elif mode == "gusten_blocked":
