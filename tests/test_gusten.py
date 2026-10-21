@@ -583,7 +583,8 @@ def test_claude_image_pins_the_headless_browser_and_preview_command():
     # Every host fails to resolve except the loopback preview server (without EXCLUDE the page itself
     # is mapped to NOTFOUND and never loads); the browser starts only once httpd answers.
     assert "--host-resolver-rules='MAP * ~NOTFOUND, EXCLUDE 127.0.0.1'" in preview
-    assert preview.count("--host-resolver-rules") == 1 and "sleep 1\n" not in preview
+    code_lines = [ln for ln in preview.splitlines() if not ln.lstrip().startswith("#")]
+    assert sum(ln.count("--host-resolver-rules") for ln in code_lines) == 1 and "sleep 1\n" not in preview
     assert preview.index('busybox wget -q -T 2 -O /dev/null "$URL"') < preview.index("shot desktop 1440 900")
     assert "claude-home" not in preview.split("set -eu", 1)[1] and "CLAUDE_CONFIG_DIR" not in preview
     assert "file://" not in preview.split("set -eu", 1)[1]  # the page is never opened from the filesystem
